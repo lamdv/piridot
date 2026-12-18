@@ -167,7 +167,18 @@ export type RpcCommand =
 	| { type: "clear_queue" }
 	| { type: "get_state" }
 	| { type: "get_messages" }
-	| { type: "new_session"; parentSession?: string };
+	| { type: "new_session"; parentSession?: string }
+	| { type: "get_available_models" }
+	| { type: "set_model"; provider: string; modelId: string }
+	| { type: "get_available_thinking_levels" }
+	| { type: "set_thinking_level"; level: string }
+	| { type: "get_commands" }
+	| { type: "switch_session"; sessionPath: string }
+	| { type: "fork"; entryId: string }
+	| { type: "get_fork_messages" }
+	| { type: "clone" }
+	| { type: "set_session_name"; name: string }
+	| { type: "compact"; customInstructions?: string };
 
 
 // ============================================================================
@@ -194,6 +205,55 @@ export interface ClearQueueResult {
 
 export interface NewSessionResult {
 	cancelled: boolean;
+}
+
+export interface GetAvailableModelsResult {
+	models: RpcModel[];
+}
+
+export interface GetAvailableThinkingLevelsResult {
+	levels: string[];
+}
+
+export interface SwitchSessionResult {
+	cancelled: boolean;
+}
+
+export interface ForkResult {
+	text?: string;
+	cancelled: boolean;
+}
+
+export interface CloneResult {
+	cancelled: boolean;
+}
+
+export interface ForkMessage {
+	entryId: string;
+	text: string;
+}
+
+export interface GetForkMessagesResult {
+	messages: ForkMessage[];
+}
+
+export interface RpcCommandSourceInfo {
+	path?: string;
+	source?: string;
+	scope?: string;
+	origin?: string;
+	baseDir?: string;
+}
+
+export interface RpcCommandInfo {
+	name: string;
+	description?: string;
+	source: "extension" | "prompt" | "skill" | string;
+	sourceInfo?: RpcCommandSourceInfo;
+}
+
+export interface GetCommandsResult {
+	commands: RpcCommandInfo[];
 }
 
 export interface RpcModel {

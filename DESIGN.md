@@ -1,6 +1,6 @@
 # Piridot — Design
 
-Status: **locked / pre-implementation**. Scope is v1 unless marked deferred.
+Status: **v0.2.0 implemented** (v1 chat plus session/model control and slash-popover foundation). Scope is v1/v0.2 unless marked deferred.
 
 ## 1. Goal
 
@@ -23,16 +23,34 @@ session persistence handled by Pi itself.
 | Send while streaming | `streamingBehavior: "steer"` |
 | Esc | `clear_queue` → restore queued text to composer → `abort` |
 | Extension UI | Stubbed (`notify` → `Notice`; dialogs auto-`cancelled: true`; rest ignored) |
-| Launch state | Blank on each Obsidian launch (no auto-restore of last session) |
+| Launch state | Blank on each Obsidian launch by default; optional `resumeLastSession` setting (default off) auto-resumes the last vault-local session |
 | Location | `.obsidian/plugins/piridot/` (source + build, in-vault) |
 | Stack | Plain TypeScript + DOM, esbuild, no UI framework |
 | Build artifacts | `main.js` committed; `node_modules/` + `data.json` gitignored |
 
-### Deferred to v2
+### ### v0.2.0 additions
 
-Model / thinking-level selectors, session picker / rename / fork / clone,
-manual compact, slash-command popover (`get_commands`), image paste,
-`@` file mentions, token/cost footer (`get_session_stats`).
+Session & model control with slash-command popover foundation:
+
+- Vault-local session picker (`listVaultSessions`): only direct, non-symlink
+  `.jsonl` files under the cwd's Pi session directory whose session header
+  `cwd` equals the vault root; honors `PI_CODING_AGENT_DIR` and
+  `PI_CODING_AGENT_SESSION_DIR`.
+- Optional `resumeLastSession` setting (default off) persists and validates
+  `lastSessionFile`; off means a fresh launch starts blank.
+- Slash-command popover in the composer: built-ins (`/model`, `/thinking`,
+  `/sessions`, `/new`, `/rename`, `/compact`, `/fork`, `/clone`) plus
+  Pi-discovered commands from `get_commands` (selecting inserts `/name `).
+- Header model/thinking indicator strip (`provider · model name · thinking level`).
+- New RPC commands: `get_available_models`, `set_model`,
+  `get_available_thinking_levels`, `set_thinking_level`, `get_commands`,
+  `switch_session`, `fork`, `get_fork_messages`, `clone`, `set_session_name`,
+  `compact`, and `thinking_level_changed` event handling.
+
+### Deferred to later themes
+
+Image paste, `@` file mentions, rich extension UI dialogs, token/cost footer
+(`get_session_stats`), transcript tools, expanded settings/packaging.
 
 ## 3. Architecture
 
@@ -194,3 +212,4 @@ Stored in `data.json` (gitignored):
 - 2026-12-18 — Fix: view field renamed `headerTitleEl` (was shadowing ItemView `titleEl`, breaking `View.load()` before `onOpen`); tsconfig `useDefineForClassFields: false`.
 - 2026-12-18 — Fix: Flatpak Obsidian runs pi via `flatpak-spawn --host` because the sandbox cannot see host `pi`/node and lacks host tooling.
 - 2026-12-18 — v1 implementation completed through milestone 6: tool cards, steer/Stop/Esc queue restore, error banner + Restart, new chat, view-state session resume (launch-nonce gated so fresh launches stay blank), attach-note, system notices for retries/compaction.
+- 2026-12-18 — v0.2.0: locked vault-local sessions only (session dir + header cwd + non-symlink validation), added `resumeLastSession` (default off) with validated `lastSessionFile`, slash-popover foundation with built-ins and Pi-discovered commands, header model/thinking strip, and session/model RPC controls.

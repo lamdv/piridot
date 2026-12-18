@@ -69,6 +69,23 @@
 	cursor: default;
 }
 
+/* Model / thinking indicator strip */
+
+.piridot-model-strip {
+	flex: 0 0 auto;
+	padding: var(--size-4-1) var(--size-4-3);
+	border-bottom: 1px solid var(--background-modifier-border);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.piridot-model-strip:empty {
+	display: none;
+}
+
 /* Error banner */
 
 .piridot-banner {
@@ -318,11 +335,78 @@
 
 .piridot-composer {
 	flex: 0 0 auto;
+	position: relative;
 	display: flex;
 	gap: var(--size-4-2);
 	align-items: flex-end;
 	padding: var(--size-4-2) var(--size-4-3);
 	border-top: 1px solid var(--background-modifier-border);
+}
+
+/* Slash command popover */
+
+.piridot-slash-popover {
+	position: absolute;
+	left: var(--size-4-3);
+	right: var(--size-4-3);
+	bottom: calc(100% + var(--size-4-1));
+	z-index: 100;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	max-height: 280px;
+	overflow-y: auto;
+}
+
+.piridot-slash-list {
+	display: flex;
+	flex-direction: column;
+	padding: var(--size-4-1);
+}
+
+.piridot-slash-item {
+	display: flex;
+	align-items: baseline;
+	gap: var(--size-4-2);
+	padding: var(--size-4-1) var(--size-4-2);
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+
+.piridot-slash-item.is-active,
+.piridot-slash-item:hover {
+	background: var(--background-modifier-hover);
+}
+
+.piridot-slash-label {
+	flex: 0 0 auto;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-medium);
+}
+
+.piridot-slash-hint {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.piridot-slash-detail {
+	flex: 0 0 auto;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	white-space: nowrap;
+}
+
+.piridot-slash-empty {
+	padding: var(--size-4-2);
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
 }
 
 .piridot-input {

@@ -1,5 +1,6 @@
-import { Notice, Plugin, WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, Notice, Plugin, WorkspaceLeaf } from "obsidian";
 import { DEFAULT_SETTINGS, PiridotSettingTab, type PiridotSettings } from "./settings";
+import { isVaultSessionFile } from "./vault-sessions";
 import { PiridotView, VIEW_TYPE_PIRIDOT } from "./view";
 
 export default class PiridotPlugin extends Plugin {
@@ -53,9 +54,42 @@ export default class PiridotPlugin extends Plugin {
 	async loadSettings(): Promise<void> {
 		const stored = (await this.loadData()) as Partial<PiridotSettings> | null;
 		this.settings = { ...DEFAULT_SETTINGS, ...(stored ?? {}) };
+		if (!this.settings.resumeLastSession) {
+			delete this.settings.lastSessionFile;
+		}
 	}
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
+	}
+
+	getVaultRoot(): string {
+		const adapter = this.app.vault.adapter;
+		if (adapter instanceof FileSystemAdapter) return adapter.getBasePath();
+		return process.cwd();
+	}
+
+	/** Persist the last used session only when the setting is on and it is vault-local. */
+	async recordSessionFile(file: string | undefined): Promise<void> {
+		if (!this.settings.resumeLastSession || !file) return;
+		if (this.settings.lastSessionFile === file) return;
+		const valid = await isVaultSessionFile(this.getVaultRoot(), file);
+		if (!valid) return;
+		this.settings.lastSessionFile = file;
+		await this.saveSettings();
+	}
+
+	/** Validate the stored session file before auto-resuming on launch. */
+	async getResumeSessionFile(): Promise<string | undefined> {
+		if (!this.settings.resumeLastSession) return undefined;
+		const file = this.settings.lastSessionFile;
+		if (!file) return undefined;
+		const valid = await isVaultSessionFile(this.getVaultRoot(), file);
+		if (!valid) {
+			delete this.settings.lastSessionFile;
+			await this.saveSettings();
+			return undefined;
+		}
+		return file;
 	}
 }

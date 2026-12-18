@@ -53,10 +53,10 @@ function buildEnv(base = process.env) {
   return { ...base, PATH: parts.join(import_node_path.delimiter) };
 }
 function testPiBinary(binaryPath) {
-  return new Promise((resolve) => {
+  return new Promise((resolve2) => {
     const trimmed = binaryPath.trim();
     if (!trimmed) {
-      resolve({ ok: false, message: "Binary path is empty." });
+      resolve2({ ok: false, message: "Binary path is empty." });
       return;
     }
     let settled = false;
@@ -69,7 +69,7 @@ function testPiBinary(binaryPath) {
       if (settled) return;
       settled = true;
       child.kill();
-      resolve({ ok: false, message: "Timed out waiting for `--version`." });
+      resolve2({ ok: false, message: "Timed out waiting for `--version`." });
     }, 5e3);
     child.stdout.on("data", (chunk) => {
       output += chunk.toString("utf8");
@@ -81,7 +81,7 @@ function testPiBinary(binaryPath) {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      resolve({ ok: false, message: `Failed to start: ${err.message}` });
+      resolve2({ ok: false, message: `Failed to start: ${err.message}` });
     });
     child.on("close", (code) => {
       if (settled) return;
@@ -89,9 +89,9 @@ function testPiBinary(binaryPath) {
       clearTimeout(timeout);
       const text = output.trim();
       if (code === 0) {
-        resolve({ ok: true, message: text || "OK" });
+        resolve2({ ok: true, message: text || "OK" });
       } else {
-        resolve({
+        resolve2({
           ok: false,
           message: text || `Exited with code ${code ?? "unknown"}`
         });
@@ -102,7 +102,8 @@ function testPiBinary(binaryPath) {
 
 // src/settings.ts
 var DEFAULT_SETTINGS = {
-  piBinaryPath: "pi"
+  piBinaryPath: "pi",
+  resumeLastSession: false
 };
 var PiridotSettingTab = class extends import_obsidian.PluginSettingTab {
   constructor(app, plugin) {
@@ -113,6 +114,17 @@ var PiridotSettingTab = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
+    new import_obsidian.Setting(containerEl).setName("Resume last session").setDesc(
+      "On Obsidian launch, automatically resume the last vault-local Pi session. Off starts with a blank chat."
+    ).addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.resumeLastSession).onChange(async (value) => {
+        this.plugin.settings.resumeLastSession = value;
+        if (!value) {
+          delete this.plugin.settings.lastSessionFile;
+        }
+        await this.plugin.saveSettings();
+      })
+    );
     new import_obsidian.Setting(containerEl).setName("Pi binary path").setDesc(
       "Path to the pi executable (or its name on PATH). The agent runs with the vault root as its working directory."
     ).addText((text) => {
@@ -161,8 +173,315 @@ var PiridotSettingTab = class extends import_obsidian.PluginSettingTab {
   }
 };
 
+// src/vault-sessions.ts
+var import_promises = require("node:fs/promises");
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
+var MAX_HEADER_BYTES = 1024 * 1024;
+function expandTilde(value) {
+  if (value === "~") return (0, import_node_os.homedir)();
+  if (value.startsWith("~/")) return (0, import_node_path2.join)((0, import_node_os.homedir)(), value.slice(2));
+  return value;
+}
+function encodeCwdForSessionDir(cwd) {
+  const resolved = (0, import_node_path2.resolve)(cwd);
+  const safePath = `--${resolved.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+  return safePath;
+}
+function getVaultSessionDir(vaultRoot, env = process.env) {
+  const custom = env.PI_CODING_AGENT_SESSION_DIR?.trim();
+  if (custom) return (0, import_node_path2.resolve)(expandTilde(custom));
+  const agentDirEnv = env.PI_CODING_AGENT_DIR?.trim();
+  const agentDir = agentDirEnv ? (0, import_node_path2.resolve)(expandTilde(agentDirEnv)) : (0, import_node_path2.join)((0, import_node_os.homedir)(), ".pi", "agent");
+  return (0, import_node_path2.join)(agentDir, "sessions", encodeCwdForSessionDir(vaultRoot));
+}
+async function readFirstLine(filePath) {
+  const handle = await (0, import_promises.open)(filePath, "r");
+  try {
+    let total = 0;
+    const chunks = [];
+    const buffer = Buffer.alloc(4096);
+    while (total < MAX_HEADER_BYTES) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, total);
+      if (bytesRead === 0) break;
+      const slice = buffer.subarray(0, bytesRead);
+      const newlineIndex = slice.indexOf(10);
+      if (newlineIndex !== -1) {
+        chunks.push(Buffer.from(slice.subarray(0, newlineIndex)));
+        return Buffer.concat(chunks).toString("utf8").replace(/\r$/, "");
+      }
+      chunks.push(Buffer.from(slice));
+      total += bytesRead;
+    }
+    if (chunks.length === 0) return null;
+    return Buffer.concat(chunks).toString("utf8").replace(/\r$/, "");
+  } finally {
+    await handle.close();
+  }
+}
+function parseHeaderLine(line) {
+  if (!line || !line.trim()) return null;
+  try {
+    const parsed = JSON.parse(line);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const header = parsed;
+    if (header.type !== "session") return null;
+    return header;
+  } catch {
+    return null;
+  }
+}
+async function readSessionHeader(filePath) {
+  try {
+    return parseHeaderLine(await readFirstLine(filePath));
+  } catch {
+    return null;
+  }
+}
+async function isDirectNonSymlinkFile(dir, filePath) {
+  const resolvedDir = (0, import_node_path2.resolve)(dir);
+  const resolvedFile = (0, import_node_path2.resolve)(filePath);
+  if ((0, import_node_path2.dirname)(resolvedFile) !== resolvedDir) return false;
+  if (!resolvedFile.endsWith(".jsonl")) return false;
+  try {
+    const info = await (0, import_promises.lstat)(resolvedFile);
+    if (info.isSymbolicLink() || !info.isFile()) return false;
+    const realDir = await (0, import_promises.realpath)(resolvedDir);
+    const realFile = await (0, import_promises.realpath)(resolvedFile);
+    if ((0, import_node_path2.dirname)(realFile) !== realDir) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+async function isVaultSessionFile(vaultRoot, filePath, env = process.env) {
+  const dir = getVaultSessionDir(vaultRoot, env);
+  if (!await isDirectNonSymlinkFile(dir, filePath)) return false;
+  const header = await readSessionHeader((0, import_node_path2.resolve)(filePath));
+  return Boolean(header && header.cwd === vaultRoot);
+}
+async function inspectSessionFile(vaultRoot, dir, fileName) {
+  const path = (0, import_node_path2.resolve)(dir, fileName);
+  if (!await isDirectNonSymlinkFile(dir, path)) return null;
+  let content;
+  let info;
+  try {
+    content = await (0, import_promises.readFile)(path, "utf8");
+    info = await (0, import_promises.lstat)(path);
+  } catch {
+    return null;
+  }
+  const lines = content.split("\n");
+  const headerLine = lines.find((line) => line.trim().length > 0);
+  const header = parseHeaderLine(headerLine ?? null);
+  if (!header || header.cwd !== vaultRoot) return null;
+  let messageCount = 0;
+  let name;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    if (/^\s*\{\s*"type"\s*:\s*"message"/.test(line)) {
+      messageCount++;
+      continue;
+    }
+    if (line.includes('"type":"session_info"') || line.includes('"type": "session_info"')) {
+      try {
+        const entry = JSON.parse(line);
+        if (entry.type === "session_info" && typeof entry.name === "string") {
+          name = entry.name;
+        }
+      } catch {
+      }
+    }
+  }
+  return {
+    path,
+    fileName,
+    name,
+    timestamp: header.timestamp,
+    mtimeMs: info.mtimeMs,
+    sizeBytes: info.size,
+    messageCount
+  };
+}
+async function listVaultSessions(vaultRoot, env = process.env) {
+  const dir = getVaultSessionDir(vaultRoot, env);
+  let names;
+  try {
+    const entries = await (0, import_promises.readdir)(dir, { withFileTypes: true });
+    names = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+  const sessions = [];
+  for (const fileName of names) {
+    const summary = await inspectSessionFile(vaultRoot, dir, fileName);
+    if (summary) sessions.push(summary);
+  }
+  sessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return sessions;
+}
+function sessionDisplayName(summary) {
+  if (summary.name?.trim()) return summary.name.trim();
+  return (0, import_node_path2.basename)(summary.fileName, ".jsonl");
+}
+
 // src/view.ts
 var import_obsidian2 = require("obsidian");
+
+// src/slash-popover.ts
+function fuzzyScore(query, target) {
+  if (!query) return 1;
+  const q = query.toLowerCase();
+  const t = target.toLowerCase();
+  const direct = t.indexOf(q);
+  if (direct !== -1) return 1e3 - direct * 2 + (direct === 0 ? 100 : 0);
+  let score = 0;
+  let ti = 0;
+  let lastMatch = -1;
+  for (let qi = 0; qi < q.length; qi++) {
+    const ch = q[qi];
+    if (/\s/.test(ch)) continue;
+    const found = t.indexOf(ch, ti);
+    if (found === -1) return 0;
+    score += found === lastMatch + 1 ? 12 : 4;
+    if (found === 0) score += 8;
+    lastMatch = found;
+    ti = found + 1;
+  }
+  return score;
+}
+var SlashPopover = class {
+  constructor(parent, onClose) {
+    this.items = [];
+    this.visible = [];
+    this.activeIndex = 0;
+    this.query = "";
+    this.emptyText = "No matches";
+    this.opened = false;
+    this.rootEl = parent.createDiv({ cls: "piridot-slash-popover" });
+    this.rootEl.hide();
+    this.listEl = this.rootEl.createDiv({ cls: "piridot-slash-list" });
+    this.rootEl.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    this.onClose = onClose;
+  }
+  get isOpen() {
+    return this.opened;
+  }
+  open(items, query = "", emptyText = "No matches") {
+    this.items = items;
+    this.query = query;
+    this.emptyText = emptyText;
+    this.activeIndex = 0;
+    this.opened = true;
+    this.rootEl.show();
+    this.render();
+  }
+  setItems(items, emptyText) {
+    this.items = items;
+    if (emptyText !== void 0) this.emptyText = emptyText;
+    this.activeIndex = 0;
+    if (this.opened) this.render();
+  }
+  setQuery(query) {
+    if (this.query === query) return;
+    this.query = query;
+    this.activeIndex = 0;
+    if (this.opened) this.render();
+  }
+  close() {
+    if (!this.opened) return;
+    this.opened = false;
+    this.rootEl.hide();
+    this.onClose?.();
+  }
+  /** Returns true when the key event was consumed by the popover. */
+  handleKeyDown(event) {
+    if (!this.opened) return false;
+    switch (event.key) {
+      case "ArrowDown": {
+        event.preventDefault();
+        if (this.visible.length === 0) return true;
+        this.activeIndex = (this.activeIndex + 1) % this.visible.length;
+        this.render();
+        return true;
+      }
+      case "ArrowUp": {
+        event.preventDefault();
+        if (this.visible.length === 0) return true;
+        this.activeIndex = (this.activeIndex - 1 + this.visible.length) % this.visible.length;
+        this.render();
+        return true;
+      }
+      case "Enter": {
+        event.preventDefault();
+        const item = this.visible[this.activeIndex];
+        if (item) void Promise.resolve(item.onSelect()).catch(() => void 0);
+        return true;
+      }
+      case "Tab": {
+        event.preventDefault();
+        const item = this.visible[this.activeIndex];
+        if (item) void Promise.resolve(item.onSelect()).catch(() => void 0);
+        return true;
+      }
+      case "Escape": {
+        event.preventDefault();
+        event.stopPropagation();
+        this.close();
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+  render() {
+    const query = this.query.trim();
+    if (query) {
+      this.visible = this.items.map((item, index) => ({
+        item,
+        index,
+        score: fuzzyScore(query, `${item.label} ${item.hint ?? ""}`)
+      })).filter((entry) => entry.score > 0).sort((a, b) => b.score - a.score || a.index - b.index).map((entry) => entry.item);
+    } else {
+      this.visible = [...this.items];
+    }
+    if (this.activeIndex >= this.visible.length) {
+      this.activeIndex = Math.max(0, this.visible.length - 1);
+    }
+    this.listEl.empty();
+    if (this.visible.length === 0) {
+      this.listEl.createDiv({ cls: "piridot-slash-empty", text: this.emptyText });
+      return;
+    }
+    this.visible.forEach((item, index) => {
+      const row = this.listEl.createDiv({
+        cls: `piridot-slash-item${index === this.activeIndex ? " is-active" : ""}`
+      });
+      row.dataset.index = String(index);
+      row.createSpan({ cls: "piridot-slash-label", text: item.label });
+      if (item.hint) {
+        row.createSpan({ cls: "piridot-slash-hint", text: item.hint });
+      }
+      if (item.detail) {
+        row.createSpan({ cls: "piridot-slash-detail", text: item.detail });
+      }
+      row.addEventListener("pointerenter", () => {
+        if (this.activeIndex === index) return;
+        this.activeIndex = index;
+        this.render();
+      });
+      row.addEventListener("click", () => {
+        this.activeIndex = index;
+        void Promise.resolve(item.onSelect()).catch(() => void 0);
+      });
+    });
+    const active = this.listEl.querySelector(".piridot-slash-item.is-active");
+    active?.scrollIntoView({ block: "nearest" });
+  }
+};
 
 // src/transport/rpc-client.ts
 var import_node_child_process2 = require("node:child_process");
@@ -258,11 +577,11 @@ var RpcClient = class {
         expected: this.stopping
       });
     });
-    await new Promise((resolve, reject) => {
+    await new Promise((resolve2, reject) => {
       const onSpawn = () => {
         cleanup();
         this.spawned = true;
-        resolve();
+        resolve2();
       };
       const onError = (err) => {
         cleanup();
@@ -316,14 +635,14 @@ var RpcClient = class {
     if (this.processEnded || child.exitCode !== null || child.signalCode !== null) {
       return Promise.resolve(true);
     }
-    return new Promise((resolve) => {
+    return new Promise((resolve2) => {
       const onExit = () => {
         clearTimeout(timer);
-        resolve(true);
+        resolve2(true);
       };
       const timer = setTimeout(() => {
         child.off("exit", onExit);
-        resolve(false);
+        resolve2(false);
       }, timeoutMs);
       child.once("exit", onExit);
     });
@@ -401,6 +720,56 @@ var RpcClient = class {
     if (parentSession) command.parentSession = parentSession;
     return this.request(command);
   }
+  async getAvailableModels() {
+    const result = await this.request({
+      type: "get_available_models"
+    });
+    return result?.models ?? [];
+  }
+  setModel(provider, modelId) {
+    return this.request({ type: "set_model", provider, modelId });
+  }
+  async getAvailableThinkingLevels() {
+    const result = await this.request({
+      type: "get_available_thinking_levels"
+    });
+    return result?.levels ?? [];
+  }
+  async setThinkingLevel(level) {
+    await this.request({ type: "set_thinking_level", level });
+  }
+  async getCommands() {
+    const result = await this.request({ type: "get_commands" });
+    return result?.commands ?? [];
+  }
+  switchSession(sessionPath) {
+    return this.request({
+      type: "switch_session",
+      sessionPath
+    });
+  }
+  fork(entryId) {
+    return this.request({ type: "fork", entryId });
+  }
+  async getForkMessages() {
+    const result = await this.request({
+      type: "get_fork_messages"
+    });
+    return result?.messages ?? [];
+  }
+  clone() {
+    return this.request({ type: "clone" });
+  }
+  async setSessionName(name) {
+    await this.request({ type: "set_session_name", name });
+  }
+  async compact(customInstructions) {
+    const command = { type: "compact" };
+    if (customInstructions && customInstructions.trim()) {
+      command.customInstructions = customInstructions.trim();
+    }
+    return this.request(command);
+  }
   async respondExtensionUI(response) {
     await this.enqueueWrite(JSON.stringify(response) + "\n");
   }
@@ -415,7 +784,7 @@ var RpcClient = class {
     const id = `req-${++this.requestCounter}`;
     const record = { ...command, id };
     const line = JSON.stringify(record) + "\n";
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
         reject(
@@ -427,7 +796,7 @@ var RpcClient = class {
       }, timeoutMs);
       this.pending.set(id, {
         command: command.type,
-        resolve,
+        resolve: resolve2,
         reject,
         timer
       });
@@ -453,7 +822,7 @@ var RpcClient = class {
     if (!stdin || stdin.destroyed || !stdin.writable) {
       return Promise.reject(new RpcError("Pi process is not running"));
     }
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       let settled = false;
       const cleanup = () => {
         stdin.off("error", onError);
@@ -464,7 +833,7 @@ var RpcClient = class {
         settled = true;
         cleanup();
         if (err) reject(err);
-        else resolve();
+        else resolve2();
       };
       const onError = (err) => done(err);
       const onDrain = () => done();
@@ -598,6 +967,7 @@ var SessionController = class {
     this.openMessageId = null;
     this.toolCallArgBuffers = /* @__PURE__ */ new Map();
     this._status = "stopped";
+    this._commands = [];
     this.disposed = false;
     this._sessionFile = options.sessionFile;
   }
@@ -615,6 +985,15 @@ var SessionController = class {
   }
   get sessionFile() {
     return this._sessionFile;
+  }
+  get model() {
+    return this._model;
+  }
+  get thinkingLevel() {
+    return this._thinkingLevel;
+  }
+  get commands() {
+    return this._commands;
   }
   getToolState(toolCallId) {
     return this.toolStates.get(toolCallId);
@@ -655,13 +1034,14 @@ var SessionController = class {
       return;
     }
     try {
-      const [state, messages] = await Promise.all([
+      const [state, messages, commands] = await Promise.all([
         client.getState(),
-        client.getMessages()
+        client.getMessages(),
+        client.getCommands().catch(() => null)
       ]);
       if (this.disposed) return;
-      if (state.sessionFile) this._sessionFile = state.sessionFile;
-      if (state.sessionName) this.setSessionName(state.sessionName);
+      if (commands) this._commands = commands;
+      this.applyState(state, true);
       this._entries.length = 0;
       this.toolStates.clear();
       this.openMessageId = null;
@@ -727,22 +1107,147 @@ var SessionController = class {
   }
   /** Start a fresh Pi session and clear the rendered conversation. */
   async newSession() {
+    const client = this.requireClient();
+    const result = await client.newSession();
+    if (result?.cancelled) return;
+    this.toolCallArgBuffers.clear();
+    this.setQueue([], []);
+    await this.hydrate();
+  }
+  // ------------------------------------------------------------------------
+  // models, thinking, commands
+  // ------------------------------------------------------------------------
+  async listModels() {
+    return this.requireClient().getAvailableModels();
+  }
+  async setModel(provider, modelId) {
+    const client = this.requireClient();
+    const model = await client.setModel(provider, modelId);
+    if (model) {
+      this._model = model;
+      this.emitControl();
+    }
+    try {
+      const state = await client.getState();
+      if (!this.disposed) this.applyState(state, false);
+    } catch {
+    }
+    return model;
+  }
+  async listThinkingLevels() {
+    return this.requireClient().getAvailableThinkingLevels();
+  }
+  async setThinkingLevel(level) {
+    const client = this.requireClient();
+    await client.setThinkingLevel(level);
+    this._thinkingLevel = level;
+    this.emitControl();
+  }
+  async listCommands() {
+    const client = this.requireClient();
+    const commands = await client.getCommands();
+    this._commands = commands;
+    this.emitControl();
+    return commands;
+  }
+  // ------------------------------------------------------------------------
+  // sessions
+  // ------------------------------------------------------------------------
+  async listVaultSessions() {
+    return listVaultSessions(this.options.cwd, this.options.env);
+  }
+  async switchSession(sessionPath) {
+    const client = this.requireClient();
+    const valid = await isVaultSessionFile(
+      this.options.cwd,
+      sessionPath,
+      this.options.env
+    );
+    if (!valid) {
+      throw new Error("Refusing to open a session outside this vault.");
+    }
+    const result = await client.switchSession(sessionPath);
+    if (result?.cancelled) {
+      this.options.onChange({ type: "notice", message: "Session switch cancelled." });
+      return false;
+    }
+    await this.hydrate();
+    return true;
+  }
+  async forkMessages() {
+    return this.requireClient().getForkMessages();
+  }
+  async fork(entryId) {
+    const client = this.requireClient();
+    const result = await client.fork(entryId);
+    if (result?.cancelled) {
+      this.options.onChange({ type: "notice", message: "Fork cancelled." });
+      return result;
+    }
+    this.toolCallArgBuffers.clear();
+    this.setQueue([], []);
+    await this.hydrate();
+    return result;
+  }
+  async clone() {
+    const client = this.requireClient();
+    const result = await client.clone();
+    if (result?.cancelled) {
+      this.options.onChange({ type: "notice", message: "Clone cancelled." });
+      return false;
+    }
+    this.toolCallArgBuffers.clear();
+    this.setQueue([], []);
+    await this.hydrate();
+    return true;
+  }
+  async setSessionName(name) {
+    const client = this.requireClient();
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Session name cannot be empty.");
+    await client.setSessionName(trimmed);
+    this.updateSessionName(trimmed);
+  }
+  async compact(customInstructions) {
+    return this.requireClient().compact(customInstructions);
+  }
+  requireClient() {
     const client = this.client;
     if (!client || !client.isRunning) {
       throw new Error("Pi is not running.");
     }
-    const result = await client.newSession();
-    if (result?.cancelled) return;
+    return client;
+  }
+  async hydrate() {
+    const client = this.requireClient();
+    const [state, messages] = await Promise.all([
+      client.getState(),
+      client.getMessages()
+    ]);
+    if (this.disposed) return;
     this._entries.length = 0;
     this.toolStates.clear();
     this.openMessageId = null;
-    this.toolCallArgBuffers.clear();
-    this.setQueue([], []);
-    this.options.onChange({ type: "reset", entries: [] });
-    const state = await client.getState();
-    if (state.sessionFile) this._sessionFile = state.sessionFile;
-    this.setSessionName(state.sessionName);
-    this.setStatus("ready");
+    for (const message of messages) {
+      this._entries.push({
+        id: this.nextEntryId(),
+        message,
+        streaming: false
+      });
+    }
+    this.applyState(state, false);
+    this.options.onChange({ type: "reset", entries: [...this._entries] });
+    this.setStatus(state.isStreaming ? "streaming" : "ready");
+  }
+  async refreshState() {
+    const client = this.client;
+    if (!client || !client.isRunning) return;
+    try {
+      const state = await client.getState();
+      if (this.disposed) return;
+      this.applyState(state, false);
+    } catch {
+    }
   }
   /** Restart the pi process, resuming the current session file if known. */
   async restart() {
@@ -789,10 +1294,18 @@ var SessionController = class {
       case "agent_settled": {
         this.finalizeOpenEntry();
         if (this.client?.isRunning) this.setStatus("ready");
+        void this.refreshState();
         break;
       }
       case "session_info_changed": {
-        this.setSessionName(event.name);
+        this.updateSessionName(event.name);
+        break;
+      }
+      case "thinking_level_changed": {
+        if (this._thinkingLevel !== event.level) {
+          this._thinkingLevel = event.level;
+          this.emitControl();
+        }
         break;
       }
       case "extension_error": {
@@ -1063,10 +1576,32 @@ var SessionController = class {
   setQueue(steering, followUp) {
     this.options.onChange({ type: "queue", steering, followUp });
   }
-  setSessionName(name) {
+  updateSessionName(name) {
     if (this._sessionName === name) return;
     this._sessionName = name;
-    this.options.onChange({ type: "session", name });
+    this.options.onChange({ type: "session", name, file: this._sessionFile });
+  }
+  updateSessionFile(file) {
+    if (this._sessionFile === file) return;
+    this._sessionFile = file;
+    this.options.onChange({ type: "session", name: this._sessionName, file });
+  }
+  applyState(state, emitControl) {
+    this.updateSessionFile(state.sessionFile);
+    this.updateSessionName(state.sessionName);
+    let changed = emitControl;
+    if (state.model !== this._model) {
+      this._model = state.model;
+      changed = true;
+    }
+    if (state.thinkingLevel !== this._thinkingLevel) {
+      this._thinkingLevel = state.thinkingLevel;
+      changed = true;
+    }
+    if (changed) this.emitControl();
+  }
+  emitControl() {
+    this.options.onChange({ type: "control" });
   }
   setStatus(status, detail) {
     if (this._status === status && this._statusDetail === detail) return;
@@ -1104,11 +1639,23 @@ var VIEW_TYPE_PIRIDOT = "piridot";
 var STREAM_RENDER_INTERVAL_MS = 50;
 var BOTTOM_TOLERANCE_PX = 4;
 var TOOL_OUTPUT_MAX_CHARS = 4e3;
+var BUILTIN_SLASH_COMMANDS = [
+  { name: "model", description: "Switch model", usage: "/model [query]" },
+  { name: "thinking", description: "Set thinking level", usage: "/thinking [level]" },
+  { name: "sessions", description: "Switch vault-local session", usage: "/sessions" },
+  { name: "new", description: "Start a new session", usage: "/new" },
+  { name: "rename", description: "Rename current session", usage: "/rename <name>" },
+  { name: "compact", description: "Compact conversation context", usage: "/compact [instructions]" },
+  { name: "fork", description: "Fork from an earlier message", usage: "/fork" },
+  { name: "clone", description: "Clone current branch", usage: "/clone" }
+];
+var BUILTIN_NAMES = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
 var PiridotView = class extends import_obsidian2.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
     this.controller = null;
+    this.slashCommand = null;
     this.entryStates = /* @__PURE__ */ new Map();
     this.thinkingOpen = /* @__PURE__ */ new Map();
     this.toolOpen = /* @__PURE__ */ new Map();
@@ -1142,8 +1689,17 @@ var PiridotView = class extends import_obsidian2.ItemView {
   async setState(state, result) {
     await super.setState(state, result);
     const stored = state ?? {};
-    const resume = stored.sessionFile && stored.launchNonce === this.plugin.launchNonce ? stored.sessionFile : void 0;
-    this.startSession(resume);
+    let resume;
+    if (stored.sessionFile && stored.launchNonce === this.plugin.launchNonce) {
+      resume = stored.sessionFile;
+    } else {
+      resume = await this.plugin.getResumeSessionFile();
+    }
+    if (resume) {
+      const valid = await isVaultSessionFile(this.plugin.getVaultRoot(), resume);
+      if (!valid) resume = void 0;
+    }
+    await this.startSession(resume);
   }
   async onOpen() {
     this.closed = false;
@@ -1171,7 +1727,7 @@ var PiridotView = class extends import_obsidian2.ItemView {
     if (controller) await controller.dispose();
     this.contentEl.empty();
   }
-  startSession(sessionFile) {
+  async startSession(sessionFile) {
     if (this.controller || this.closed) return;
     const controller = new SessionController({
       cliPath: this.plugin.settings.piBinaryPath,
@@ -1224,6 +1780,7 @@ var PiridotView = class extends import_obsidian2.ItemView {
     );
     this.newChatButtonEl.disabled = true;
     this.attachButtonEl.disabled = true;
+    this.modelStripEl = root.createDiv({ cls: "piridot-model-strip" });
     this.bannerEl = root.createDiv({ cls: "piridot-banner" });
     this.bannerTextEl = this.bannerEl.createDiv({
       cls: "piridot-banner-text"
@@ -1258,11 +1815,23 @@ var PiridotView = class extends import_obsidian2.ItemView {
       cls: "piridot-send",
       text: "Send"
     });
+    this.slashPopover = new SlashPopover(composer, () => {
+      this.slashCommand = null;
+    });
     this.setComposerEnabled(false);
     this.inputEl.addEventListener("keydown", (event) => {
+      if (this.slashPopover.isOpen && this.slashPopover.handleKeyDown(event)) {
+        return;
+      }
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         void this.send();
+      }
+    });
+    this.inputEl.addEventListener("input", () => this.handleComposerInput());
+    this.inputEl.addEventListener("focus", () => {
+      if (this.inputEl.value.startsWith("/") && !this.slashPopover.isOpen) {
+        this.handleComposerInput();
       }
     });
     this.contentEl.addEventListener("keydown", (event) => {
@@ -1305,6 +1874,13 @@ var PiridotView = class extends import_obsidian2.ItemView {
       }
       case "session": {
         this.headerTitleEl.setText(change.name || "Piridot");
+        if ("file" in change) {
+          void this.plugin.recordSessionFile(change.file);
+        }
+        break;
+      }
+      case "control": {
+        this.refreshControlStrip();
         break;
       }
       case "error": {
@@ -1329,6 +1905,7 @@ var PiridotView = class extends import_obsidian2.ItemView {
   }
   applyStatus(status, detail) {
     this.currentStatus = status;
+    this.refreshControlStrip();
     this.statusEl.toggleClass("is-error", status === "error");
     this.statusEl.toggleClass("is-streaming", status === "streaming");
     this.refreshStatusLabel();
@@ -1376,6 +1953,245 @@ var PiridotView = class extends import_obsidian2.ItemView {
   addSystemRow(message) {
     this.messagesEl.createDiv({ cls: "piridot-system-row", text: message });
     this.followBottom();
+  }
+  refreshControlStrip() {
+    const controller = this.controller;
+    if (!controller) {
+      this.modelStripEl.setText("");
+      return;
+    }
+    const parts = [];
+    if (controller.model) {
+      parts.push(`${controller.model.provider} \xB7 ${controller.model.name}`);
+    } else if (controller.status !== "starting") {
+      parts.push("No model");
+    }
+    if (controller.thinkingLevel) {
+      parts.push(`thinking: ${controller.thinkingLevel}`);
+    }
+    this.modelStripEl.setText(parts.join(" \xB7 "));
+  }
+  // ------------------------------------------------------------------------
+  // slash popover
+  // ------------------------------------------------------------------------
+  getSlashInputParts() {
+    const value = this.inputEl.value;
+    if (!value.startsWith("/")) return { token: "", arg: "" };
+    const rest = value.slice(1);
+    const match = /^(\S*)(?:\s([\s\S]*))?$/.exec(rest);
+    return {
+      token: match?.[1] ?? "",
+      arg: (match?.[2] ?? "").trim()
+    };
+  }
+  handleComposerInput() {
+    const value = this.inputEl.value;
+    if (!value.startsWith("/") || value.includes("\n")) {
+      if (this.slashPopover.isOpen) this.closeSlash();
+      return;
+    }
+    const { token, arg } = this.getSlashInputParts();
+    const hasSpace = /^\S*\s/.test(value.slice(1));
+    if (this.slashCommand) {
+      if (token !== this.slashCommand) {
+        this.slashCommand = null;
+        this.openTopLevelSlash(token);
+        return;
+      }
+      this.slashPopover.setQuery(arg);
+      return;
+    }
+    if (hasSpace && !BUILTIN_NAMES.has(token)) {
+      this.closeSlash();
+      return;
+    }
+    this.openTopLevelSlash(token);
+  }
+  openTopLevelSlash(query) {
+    const items = BUILTIN_SLASH_COMMANDS.map((command) => ({
+      id: `builtin:${command.name}`,
+      label: `/${command.name}`,
+      hint: `${command.description} \u2014 ${command.usage}`,
+      detail: "built-in",
+      onSelect: () => this.handleBuiltinSelection(command.name)
+    }));
+    const controller = this.controller;
+    if (controller) {
+      for (const command of controller.commands) {
+        const sourceLabel = command.source || "command";
+        const scope = command.sourceInfo?.scope;
+        items.push({
+          id: `pi:${command.name}`,
+          label: `/${command.name}`,
+          hint: command.description || `${sourceLabel} command`,
+          detail: scope ? `${sourceLabel} \xB7 ${scope}` : sourceLabel,
+          onSelect: () => this.insertPiCommand(command.name)
+        });
+      }
+    }
+    this.slashPopover.open(items, query, "No matching commands");
+  }
+  insertPiCommand(name) {
+    this.closeSlash();
+    this.inputEl.value = `/${name} `;
+    const cursor = this.inputEl.value.length;
+    this.inputEl.focus();
+    this.inputEl.setSelectionRange(cursor, cursor);
+  }
+  handleBuiltinSelection(name) {
+    const { arg } = this.getSlashInputParts();
+    switch (name) {
+      case "model":
+      case "thinking":
+      case "sessions":
+      case "fork": {
+        if (!arg) {
+          this.inputEl.value = `/${name} `;
+          const cursor = this.inputEl.value.length;
+          this.inputEl.setSelectionRange(cursor, cursor);
+        }
+        this.slashCommand = name;
+        void this.loadNestedPicker(name, arg);
+        return;
+      }
+      case "new": {
+        void this.runSlashAction("New session", async () => {
+          await this.requireController().newSession();
+          this.finishSlash();
+        });
+        return;
+      }
+      case "clone": {
+        void this.runSlashAction("Clone session", async () => {
+          await this.requireController().clone();
+          this.finishSlash();
+        });
+        return;
+      }
+      case "rename": {
+        if (!arg) {
+          new import_obsidian2.Notice("Piridot: usage /rename <name>", 4e3);
+          return;
+        }
+        void this.runSlashAction("Rename session", async () => {
+          await this.requireController().setSessionName(arg);
+          this.finishSlash();
+        });
+        return;
+      }
+      case "compact": {
+        void this.runSlashAction("Compact", async () => {
+          await this.requireController().compact(arg || void 0);
+          this.finishSlash();
+        });
+        return;
+      }
+    }
+  }
+  async loadNestedPicker(name, query) {
+    const controller = this.requireController();
+    this.slashPopover.open(
+      [{ id: "loading", label: "Loading\u2026", onSelect: () => void 0 }],
+      query,
+      "Nothing to pick"
+    );
+    try {
+      let items = [];
+      if (name === "model") {
+        const models = await controller.listModels();
+        items = models.map((model) => ({
+          id: `model:${model.provider}:${model.id}`,
+          label: `${model.provider} \xB7 ${model.name}`,
+          hint: model.id,
+          detail: controller.model?.provider === model.provider && controller.model?.id === model.id ? "current" : void 0,
+          onSelect: async () => {
+            await this.runSlashAction("Switch model", async () => {
+              await controller.setModel(model.provider, model.id);
+              this.finishSlash();
+            });
+          }
+        }));
+      } else if (name === "thinking") {
+        const levels = await controller.listThinkingLevels();
+        items = levels.map((level) => ({
+          id: `thinking:${level}`,
+          label: level,
+          hint: level === controller.thinkingLevel ? "current" : void 0,
+          detail: "thinking level",
+          onSelect: async () => {
+            await this.runSlashAction("Set thinking level", async () => {
+              await controller.setThinkingLevel(level);
+              this.finishSlash();
+            });
+          }
+        }));
+      } else if (name === "sessions") {
+        const sessions = await controller.listVaultSessions();
+        items = sessions.map((session) => ({
+          id: `session:${session.path}`,
+          label: sessionDisplayName(session),
+          hint: `${formatSessionDate(session.timestamp, session.mtimeMs)} \xB7 ${session.messageCount} msg${session.messageCount === 1 ? "" : "s"} \xB7 ${formatBytes(session.sizeBytes)}`,
+          detail: session.path === controller.sessionFile ? "current" : void 0,
+          onSelect: async () => {
+            await this.runSlashAction("Switch session", async () => {
+              await controller.switchSession(session.path);
+              this.finishSlash();
+            });
+          }
+        }));
+      } else if (name === "fork") {
+        const messages = await controller.forkMessages();
+        items = messages.map((message) => ({
+          id: `fork:${message.entryId}`,
+          label: summarizeText(message.text),
+          hint: message.entryId,
+          detail: "fork point",
+          onSelect: async () => {
+            await this.runSlashAction("Fork session", async () => {
+              const result = await controller.fork(message.entryId);
+              this.finishSlash();
+              if (result?.text) {
+                this.inputEl.value = result.text;
+                const cursor = result.text.length;
+                this.inputEl.focus();
+                this.inputEl.setSelectionRange(cursor, cursor);
+              }
+            });
+          }
+        }));
+      }
+      if (this.slashCommand !== name) return;
+      const emptyText = name === "sessions" ? "No vault-local sessions found" : name === "fork" ? "No forkable messages" : "No matches";
+      this.slashPopover.open(items, this.getSlashInputParts().arg, emptyText);
+    } catch (err) {
+      this.finishSlash();
+      this.notifyError(err);
+    }
+  }
+  requireController() {
+    const controller = this.controller;
+    if (!controller) throw new Error("Pi is not running.");
+    return controller;
+  }
+  async runSlashAction(label, fn) {
+    try {
+      await fn();
+    } catch (err) {
+      this.notifyError(err, label);
+    }
+  }
+  notifyError(err, label) {
+    const message = err instanceof Error ? err.message : String(err);
+    new import_obsidian2.Notice(`Piridot${label ? ` (${label})` : ""}: ${message}`, 8e3);
+  }
+  closeSlash() {
+    this.slashCommand = null;
+    this.slashPopover.close();
+  }
+  finishSlash() {
+    this.closeSlash();
+    this.inputEl.value = "";
+    this.inputEl.focus();
   }
   // ------------------------------------------------------------------------
   // actions
@@ -1865,6 +2681,26 @@ function prettyJson(value) {
     return String(value);
   }
 }
+function summarizeText(text) {
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  return singleLine.length > 80 ? `${singleLine.slice(0, 80)}\u2026` : singleLine;
+}
+function formatSessionDate(iso, mtimeMs) {
+  const date = iso ? new Date(iso) : new Date(mtimeMs);
+  if (Number.isNaN(date.getTime())) return "unknown date";
+  return date.toLocaleString(void 0, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 // src/main.ts
 var PiridotPlugin = class extends import_obsidian3.Plugin {
@@ -1908,8 +2744,38 @@ var PiridotPlugin = class extends import_obsidian3.Plugin {
   async loadSettings() {
     const stored = await this.loadData();
     this.settings = { ...DEFAULT_SETTINGS, ...stored ?? {} };
+    if (!this.settings.resumeLastSession) {
+      delete this.settings.lastSessionFile;
+    }
   }
   async saveSettings() {
     await this.saveData(this.settings);
+  }
+  getVaultRoot() {
+    const adapter = this.app.vault.adapter;
+    if (adapter instanceof import_obsidian3.FileSystemAdapter) return adapter.getBasePath();
+    return process.cwd();
+  }
+  /** Persist the last used session only when the setting is on and it is vault-local. */
+  async recordSessionFile(file) {
+    if (!this.settings.resumeLastSession || !file) return;
+    if (this.settings.lastSessionFile === file) return;
+    const valid = await isVaultSessionFile(this.getVaultRoot(), file);
+    if (!valid) return;
+    this.settings.lastSessionFile = file;
+    await this.saveSettings();
+  }
+  /** Validate the stored session file before auto-resuming on launch. */
+  async getResumeSessionFile() {
+    if (!this.settings.resumeLastSession) return void 0;
+    const file = this.settings.lastSessionFile;
+    if (!file) return void 0;
+    const valid = await isVaultSessionFile(this.getVaultRoot(), file);
+    if (!valid) {
+      delete this.settings.lastSessionFile;
+      await this.saveSettings();
+      return void 0;
+    }
+    return file;
   }
 };

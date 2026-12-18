@@ -1,11 +1,22 @@
 import { RpcClient } from "./transport/rpc-client";
 import { isFlatpak } from "./pi-binary";
+import {
+	isVaultSessionFile,
+	listVaultSessions,
+	type VaultSessionSummary,
+} from "./vault-sessions";
 import type {
 	AgentMessage,
 	AssistantMessage,
+	CompactionResult,
+	ForkMessage,
+	ForkResult,
 	RpcAssistantMessageEvent,
 	RpcClientEvent,
+	RpcCommandInfo,
 	RpcExtensionUIRequest,
+	RpcModel,
+	RpcSessionState,
 	TextContent,
 	ThinkingContent,
 	ToolCall,
@@ -35,7 +46,8 @@ export type SessionChange =
 	| { type: "reset"; entries: ChatEntry[] }
 	| { type: "entry"; entry: ChatEntry }
 	| { type: "status"; status: SessionStatus; detail?: string }
-	| { type: "session"; name?: string }
+	| { type: "session"; name?: string; file?: string }
+	| { type: "control" }
 	| { type: "error"; message: string }
 	| { type: "tool"; tool: ToolExecutionState }
 	| { type: "notice"; message: string }
@@ -70,6 +82,9 @@ export class SessionController {
 	private _statusDetail: string | undefined;
 	private _sessionName: string | undefined;
 	private _sessionFile: string | undefined;
+	private _model: RpcModel | undefined;
+	private _thinkingLevel: string | undefined;
+	private _commands: RpcCommandInfo[] = [];
 	private disposed = false;
 
 	constructor(private readonly options: SessionControllerOptions) {
@@ -94,6 +109,18 @@ export class SessionController {
 
 	get sessionFile(): string | undefined {
 		return this._sessionFile;
+	}
+
+	get model(): RpcModel | undefined {
+		return this._model;
+	}
+
+	get thinkingLevel(): string | undefined {
+		return this._thinkingLevel;
+	}
+
+	get commands(): readonly RpcCommandInfo[] {
+		return this._commands;
 	}
 
 	getToolState(toolCallId: string): ToolExecutionState | undefined {
@@ -147,14 +174,15 @@ export class SessionController {
 		}
 
 		try {
-			const [state, messages] = await Promise.all([
+			const [state, messages, commands] = await Promise.all([
 				client.getState(),
 				client.getMessages(),
+				client.getCommands().catch(() => null),
 			]);
 			if (this.disposed) return;
 
-			if (state.sessionFile) this._sessionFile = state.sessionFile;
-			if (state.sessionName) this.setSessionName(state.sessionName);
+			if (commands) this._commands = commands;
+			this.applyState(state, true);
 
 			this._entries.length = 0;
 			this.toolStates.clear();
@@ -228,24 +256,168 @@ export class SessionController {
 
 	/** Start a fresh Pi session and clear the rendered conversation. */
 	async newSession(): Promise<void> {
+		const client = this.requireClient();
+		const result = await client.newSession();
+		if (result?.cancelled) return;
+
+		this.toolCallArgBuffers.clear();
+		this.setQueue([], []);
+		await this.hydrate();
+	}
+
+	// ------------------------------------------------------------------------
+	// models, thinking, commands
+	// ------------------------------------------------------------------------
+
+	async listModels(): Promise<RpcModel[]> {
+		return this.requireClient().getAvailableModels();
+	}
+
+	async setModel(provider: string, modelId: string): Promise<RpcModel> {
+		const client = this.requireClient();
+		const model = await client.setModel(provider, modelId);
+		if (model) {
+			this._model = model;
+			this.emitControl();
+		}
+		try {
+			const state = await client.getState();
+			if (!this.disposed) this.applyState(state, false);
+		} catch {
+			// Local model update already applied; state refresh is best-effort.
+		}
+		return model;
+	}
+
+	async listThinkingLevels(): Promise<string[]> {
+		return this.requireClient().getAvailableThinkingLevels();
+	}
+
+	async setThinkingLevel(level: string): Promise<void> {
+		const client = this.requireClient();
+		await client.setThinkingLevel(level);
+		this._thinkingLevel = level;
+		this.emitControl();
+	}
+
+	async listCommands(): Promise<RpcCommandInfo[]> {
+		const client = this.requireClient();
+		const commands = await client.getCommands();
+		this._commands = commands;
+		this.emitControl();
+		return commands;
+	}
+
+	// ------------------------------------------------------------------------
+	// sessions
+	// ------------------------------------------------------------------------
+
+	async listVaultSessions(): Promise<VaultSessionSummary[]> {
+		return listVaultSessions(this.options.cwd, this.options.env);
+	}
+
+	async switchSession(sessionPath: string): Promise<boolean> {
+		const client = this.requireClient();
+		const valid = await isVaultSessionFile(
+			this.options.cwd,
+			sessionPath,
+			this.options.env,
+		);
+		if (!valid) {
+			throw new Error("Refusing to open a session outside this vault.");
+		}
+		const result = await client.switchSession(sessionPath);
+		if (result?.cancelled) {
+			this.options.onChange({ type: "notice", message: "Session switch cancelled." });
+			return false;
+		}
+		await this.hydrate();
+		return true;
+	}
+
+	async forkMessages(): Promise<ForkMessage[]> {
+		return this.requireClient().getForkMessages();
+	}
+
+	async fork(entryId: string): Promise<ForkResult> {
+		const client = this.requireClient();
+		const result = await client.fork(entryId);
+		if (result?.cancelled) {
+			this.options.onChange({ type: "notice", message: "Fork cancelled." });
+			return result;
+		}
+		this.toolCallArgBuffers.clear();
+		this.setQueue([], []);
+		await this.hydrate();
+		return result;
+	}
+
+	async clone(): Promise<boolean> {
+		const client = this.requireClient();
+		const result = await client.clone();
+		if (result?.cancelled) {
+			this.options.onChange({ type: "notice", message: "Clone cancelled." });
+			return false;
+		}
+		this.toolCallArgBuffers.clear();
+		this.setQueue([], []);
+		await this.hydrate();
+		return true;
+	}
+
+	async setSessionName(name: string): Promise<void> {
+		const client = this.requireClient();
+		const trimmed = name.trim();
+		if (!trimmed) throw new Error("Session name cannot be empty.");
+		await client.setSessionName(trimmed);
+		this.updateSessionName(trimmed);
+	}
+
+	async compact(customInstructions?: string): Promise<CompactionResult | undefined> {
+		return this.requireClient().compact(customInstructions);
+	}
+
+	private requireClient(): RpcClient {
 		const client = this.client;
 		if (!client || !client.isRunning) {
 			throw new Error("Pi is not running.");
 		}
-		const result = await client.newSession();
-		if (result?.cancelled) return;
+		return client;
+	}
+
+	private async hydrate(): Promise<void> {
+		const client = this.requireClient();
+		const [state, messages] = await Promise.all([
+			client.getState(),
+			client.getMessages(),
+		]);
+		if (this.disposed) return;
 
 		this._entries.length = 0;
 		this.toolStates.clear();
 		this.openMessageId = null;
-		this.toolCallArgBuffers.clear();
-		this.setQueue([], []);
-		this.options.onChange({ type: "reset", entries: [] });
+		for (const message of messages) {
+			this._entries.push({
+				id: this.nextEntryId(),
+				message,
+				streaming: false,
+			});
+		}
+		this.applyState(state, false);
+		this.options.onChange({ type: "reset", entries: [...this._entries] });
+		this.setStatus(state.isStreaming ? "streaming" : "ready");
+	}
 
-		const state = await client.getState();
-		if (state.sessionFile) this._sessionFile = state.sessionFile;
-		this.setSessionName(state.sessionName);
-		this.setStatus("ready");
+	private async refreshState(): Promise<void> {
+		const client = this.client;
+		if (!client || !client.isRunning) return;
+		try {
+			const state = await client.getState();
+			if (this.disposed) return;
+			this.applyState(state, false);
+		} catch {
+			// Best-effort state sync.
+		}
 	}
 
 	/** Restart the pi process, resuming the current session file if known. */
@@ -299,10 +471,18 @@ export class SessionController {
 			case "agent_settled": {
 				this.finalizeOpenEntry();
 				if (this.client?.isRunning) this.setStatus("ready");
+				void this.refreshState();
 				break;
 			}
 			case "session_info_changed": {
-				this.setSessionName(event.name);
+				this.updateSessionName(event.name);
+				break;
+			}
+			case "thinking_level_changed": {
+				if (this._thinkingLevel !== event.level) {
+					this._thinkingLevel = event.level;
+					this.emitControl();
+				}
 				break;
 			}
 			case "extension_error": {
@@ -606,10 +786,35 @@ export class SessionController {
 		this.options.onChange({ type: "queue", steering, followUp });
 	}
 
-	private setSessionName(name: string | undefined): void {
+	private updateSessionName(name: string | undefined): void {
 		if (this._sessionName === name) return;
 		this._sessionName = name;
-		this.options.onChange({ type: "session", name });
+		this.options.onChange({ type: "session", name, file: this._sessionFile });
+	}
+
+	private updateSessionFile(file: string | undefined): void {
+		if (this._sessionFile === file) return;
+		this._sessionFile = file;
+		this.options.onChange({ type: "session", name: this._sessionName, file });
+	}
+
+	private applyState(state: RpcSessionState, emitControl: boolean): void {
+		this.updateSessionFile(state.sessionFile);
+		this.updateSessionName(state.sessionName);
+		let changed = emitControl;
+		if (state.model !== this._model) {
+			this._model = state.model;
+			changed = true;
+		}
+		if (state.thinkingLevel !== this._thinkingLevel) {
+			this._thinkingLevel = state.thinkingLevel;
+			changed = true;
+		}
+		if (changed) this.emitControl();
+	}
+
+	private emitControl(): void {
+		this.options.onChange({ type: "control" });
 	}
 
 	private setStatus(status: SessionStatus, detail?: string): void {

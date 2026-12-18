@@ -2,7 +2,7 @@
 
 A chat interface inside Obsidian linked to a Pi RPC session (`pi --mode rpc`).
 
-- **Status**: v1 complete — chat, streaming, tool cards, steer/stop/Esc, new chat, session file tracking, attach note, Flatpak host spawn.
+- **Status**: v0.2.0 — chat, streaming, tool cards, steer/stop/Esc, slash-command popover, model/thinking strip, vault-local session picker, optional resume-last-session, attach note, Flatpak host spawn.
 - **Design**: see [DESIGN.md](./DESIGN.md).
 - **Requirements**: Obsidian desktop (uses Node `child_process`), `pi` CLI installed.
 - **Flatpak Obsidian**: the plugin detects Flatpak and launches pi on the host via
@@ -10,18 +10,20 @@ A chat interface inside Obsidian linked to a Pi RPC session (`pi --mode rpc`).
   permission once (then fully quit and reopen Obsidian):
   `flatpak override --user --talk-name=org.freedesktop.Flatpak md.obsidian.Obsidian`
 
-## Scope (v1)
+## Scope (v0.2.0)
 
 - One chat view = one pi session, spawned as `pi --mode rpc` with `cwd` = vault root.
 - Streaming assistant text + thinking + collapsible tool-call cards.
 - Steer while streaming, Stop/Esc (clears queue, restores queued text, aborts).
-- New chat, session-file resume within the same Obsidian launch.
+- New chat, session-file resume within the same Obsidian launch; optional vault-local resume on launch (`resumeLastSession`, default off).
+- Slash-command popover: `/model`, `/thinking`, `/sessions`, `/new`, `/rename`, `/compact`, `/fork`, `/clone`, plus Pi-discovered prompt/skill/extension commands.
+- Header strip shows `provider · model name · thinking level`.
 - Explicit note attachment only (`@<path>`, no implicit context).
 - Full default pi tools (`read`, `bash`, `edit`, `write`).
 - Error banner with stderr tail + Restart button.
 
-Deferred to v2: model/thinking selectors, session picker/rename/fork, manual compact,
-slash-command popover, image paste, `@` mention autocomplete, token/cost footer.
+Deferred to later v2 themes: image paste, `@` mention autocomplete, rich extension UI,
+token/cost footer, transcript tools, packaging/CI.
 
 ## Layout
 

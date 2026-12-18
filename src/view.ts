@@ -10,6 +10,8 @@ import {
 } from "obsidian";
 import type PiridotPlugin from "./main";
 import { buildEnv } from "./pi-binary";
+import { SlashPopover, type SlashPopoverItem } from "./slash-popover";
+import { isVaultSessionFile, sessionDisplayName } from "./vault-sessions";
 import {
 	SessionController,
 	type ChatEntry,
@@ -38,10 +40,24 @@ const STREAM_RENDER_INTERVAL_MS = 50;
 const BOTTOM_TOLERANCE_PX = 4;
 const TOOL_OUTPUT_MAX_CHARS = 4000;
 
+const BUILTIN_SLASH_COMMANDS: { name: string; description: string; usage: string }[] = [
+	{ name: "model", description: "Switch model", usage: "/model [query]" },
+	{ name: "thinking", description: "Set thinking level", usage: "/thinking [level]" },
+	{ name: "sessions", description: "Switch vault-local session", usage: "/sessions" },
+	{ name: "new", description: "Start a new session", usage: "/new" },
+	{ name: "rename", description: "Rename current session", usage: "/rename <name>" },
+	{ name: "compact", description: "Compact conversation context", usage: "/compact [instructions]" },
+	{ name: "fork", description: "Fork from an earlier message", usage: "/fork" },
+	{ name: "clone", description: "Clone current branch", usage: "/clone" },
+];
+
+const BUILTIN_NAMES = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
+
 export class PiridotView extends ItemView {
 	private controller: SessionController | null = null;
 
 	private headerTitleEl!: HTMLElement;
+	private modelStripEl!: HTMLElement;
 	private statusEl!: HTMLElement;
 	private stopButtonEl!: HTMLButtonElement;
 	private newChatButtonEl!: HTMLButtonElement;
@@ -52,6 +68,8 @@ export class PiridotView extends ItemView {
 	private messagesEl!: HTMLElement;
 	private inputEl!: HTMLTextAreaElement;
 	private sendButtonEl!: HTMLButtonElement;
+	private slashPopover!: SlashPopover;
+	private slashCommand: string | null = null;
 
 	private readonly entryStates = new Map<string, EntryRenderState>();
 	private readonly thinkingOpen = new Map<string, boolean>();
@@ -103,13 +121,19 @@ export class PiridotView extends ItemView {
 			sessionFile?: string;
 			launchNonce?: string;
 		};
-		// Resume a session only within the same Obsidian launch; fresh launches
-		// always start blank.
-		const resume =
-			stored.sessionFile && stored.launchNonce === this.plugin.launchNonce
-				? stored.sessionFile
-				: undefined;
-		this.startSession(resume);
+		// Within the same Obsidian launch resume the view's session. On a fresh
+		// launch only resume when the resumeLastSession setting is on.
+		let resume: string | undefined;
+		if (stored.sessionFile && stored.launchNonce === this.plugin.launchNonce) {
+			resume = stored.sessionFile;
+		} else {
+			resume = await this.plugin.getResumeSessionFile();
+		}
+		if (resume) {
+			const valid = await isVaultSessionFile(this.plugin.getVaultRoot(), resume);
+			if (!valid) resume = undefined;
+		}
+		await this.startSession(resume);
 	}
 
 	async onOpen(): Promise<void> {
@@ -142,7 +166,7 @@ export class PiridotView extends ItemView {
 		this.contentEl.empty();
 	}
 
-	private startSession(sessionFile?: string): void {
+	private async startSession(sessionFile?: string): Promise<void> {
 		if (this.controller || this.closed) return;
 		const controller = new SessionController({
 			cliPath: this.plugin.settings.piBinaryPath,
@@ -200,6 +224,8 @@ export class PiridotView extends ItemView {
 		this.newChatButtonEl.disabled = true;
 		this.attachButtonEl.disabled = true;
 
+		this.modelStripEl = root.createDiv({ cls: "piridot-model-strip" });
+
 		this.bannerEl = root.createDiv({ cls: "piridot-banner" });
 		this.bannerTextEl = this.bannerEl.createDiv({
 			cls: "piridot-banner-text",
@@ -237,12 +263,24 @@ export class PiridotView extends ItemView {
 			cls: "piridot-send",
 			text: "Send",
 		});
+		this.slashPopover = new SlashPopover(composer, () => {
+			this.slashCommand = null;
+		});
 		this.setComposerEnabled(false);
 
 		this.inputEl.addEventListener("keydown", (event: KeyboardEvent) => {
+			if (this.slashPopover.isOpen && this.slashPopover.handleKeyDown(event)) {
+				return;
+			}
 			if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
 				event.preventDefault();
 				void this.send();
+			}
+		});
+		this.inputEl.addEventListener("input", () => this.handleComposerInput());
+		this.inputEl.addEventListener("focus", () => {
+			if (this.inputEl.value.startsWith("/") && !this.slashPopover.isOpen) {
+				this.handleComposerInput();
 			}
 		});
 		this.contentEl.addEventListener("keydown", (event: KeyboardEvent) => {
@@ -293,6 +331,13 @@ export class PiridotView extends ItemView {
 			}
 			case "session": {
 				this.headerTitleEl.setText(change.name || "Piridot");
+				if ("file" in change) {
+					void this.plugin.recordSessionFile(change.file);
+				}
+				break;
+			}
+			case "control": {
+				this.refreshControlStrip();
 				break;
 			}
 			case "error": {
@@ -318,6 +363,7 @@ export class PiridotView extends ItemView {
 
 	private applyStatus(status: SessionStatus, detail?: string): void {
 		this.currentStatus = status;
+		this.refreshControlStrip();
 		this.statusEl.toggleClass("is-error", status === "error");
 		this.statusEl.toggleClass("is-streaming", status === "streaming");
 		this.refreshStatusLabel();
@@ -373,6 +419,272 @@ export class PiridotView extends ItemView {
 	private addSystemRow(message: string): void {
 		this.messagesEl.createDiv({ cls: "piridot-system-row", text: message });
 		this.followBottom();
+	}
+
+	private refreshControlStrip(): void {
+		const controller = this.controller;
+		if (!controller) {
+			this.modelStripEl.setText("");
+			return;
+		}
+		const parts: string[] = [];
+		if (controller.model) {
+			parts.push(`${controller.model.provider} · ${controller.model.name}`);
+		} else if (controller.status !== "starting") {
+			parts.push("No model");
+		}
+		if (controller.thinkingLevel) {
+			parts.push(`thinking: ${controller.thinkingLevel}`);
+		}
+		this.modelStripEl.setText(parts.join(" · "));
+	}
+
+	// ------------------------------------------------------------------------
+	// slash popover
+	// ------------------------------------------------------------------------
+
+	private getSlashInputParts(): { token: string; arg: string } {
+		const value = this.inputEl.value;
+		if (!value.startsWith("/")) return { token: "", arg: "" };
+		const rest = value.slice(1);
+		const match = /^(\S*)(?:\s([\s\S]*))?$/.exec(rest);
+		return {
+			token: match?.[1] ?? "",
+			arg: (match?.[2] ?? "").trim(),
+		};
+	}
+
+	private handleComposerInput(): void {
+		const value = this.inputEl.value;
+		if (!value.startsWith("/") || value.includes("\n")) {
+			if (this.slashPopover.isOpen) this.closeSlash();
+			return;
+		}
+		const { token, arg } = this.getSlashInputParts();
+		const hasSpace = /^\S*\s/.test(value.slice(1));
+
+		if (this.slashCommand) {
+			if (token !== this.slashCommand) {
+				this.slashCommand = null;
+				this.openTopLevelSlash(token);
+				return;
+			}
+			this.slashPopover.setQuery(arg);
+			return;
+		}
+
+		if (hasSpace && !BUILTIN_NAMES.has(token)) {
+			// Inserted Pi commands (or unknown commands) take arguments via prompt.
+			this.closeSlash();
+			return;
+		}
+		this.openTopLevelSlash(token);
+	}
+
+	private openTopLevelSlash(query: string): void {
+		const items: SlashPopoverItem[] = BUILTIN_SLASH_COMMANDS.map((command) => ({
+			id: `builtin:${command.name}`,
+			label: `/${command.name}`,
+			hint: `${command.description} — ${command.usage}`,
+			detail: "built-in",
+			onSelect: () => this.handleBuiltinSelection(command.name),
+		}));
+
+		const controller = this.controller;
+		if (controller) {
+			for (const command of controller.commands) {
+				const sourceLabel = command.source || "command";
+				const scope = command.sourceInfo?.scope;
+				items.push({
+					id: `pi:${command.name}`,
+					label: `/${command.name}`,
+					hint: command.description || `${sourceLabel} command`,
+					detail: scope ? `${sourceLabel} · ${scope}` : sourceLabel,
+					onSelect: () => this.insertPiCommand(command.name),
+				});
+			}
+		}
+
+		this.slashPopover.open(items, query, "No matching commands");
+	}
+
+	private insertPiCommand(name: string): void {
+		this.closeSlash();
+		this.inputEl.value = `/${name} `;
+		const cursor = this.inputEl.value.length;
+		this.inputEl.focus();
+		this.inputEl.setSelectionRange(cursor, cursor);
+	}
+
+	private handleBuiltinSelection(name: string): void {
+		const { arg } = this.getSlashInputParts();
+		switch (name) {
+			case "model":
+			case "thinking":
+			case "sessions":
+			case "fork": {
+				if (!arg) {
+					this.inputEl.value = `/${name} `;
+					const cursor = this.inputEl.value.length;
+					this.inputEl.setSelectionRange(cursor, cursor);
+				}
+				this.slashCommand = name;
+				void this.loadNestedPicker(name, arg);
+				return;
+			}
+			case "new": {
+				void this.runSlashAction("New session", async () => {
+					await this.requireController().newSession();
+					this.finishSlash();
+				});
+				return;
+			}
+			case "clone": {
+				void this.runSlashAction("Clone session", async () => {
+					await this.requireController().clone();
+					this.finishSlash();
+				});
+				return;
+			}
+			case "rename": {
+				if (!arg) {
+					new Notice("Piridot: usage /rename <name>", 4000);
+					return;
+				}
+				void this.runSlashAction("Rename session", async () => {
+					await this.requireController().setSessionName(arg);
+					this.finishSlash();
+				});
+				return;
+			}
+			case "compact": {
+				void this.runSlashAction("Compact", async () => {
+					await this.requireController().compact(arg || undefined);
+					this.finishSlash();
+				});
+				return;
+			}
+		}
+	}
+
+	private async loadNestedPicker(name: string, query: string): Promise<void> {
+		const controller = this.requireController();
+		this.slashPopover.open(
+			[{ id: "loading", label: "Loading…", onSelect: () => undefined }],
+			query,
+			"Nothing to pick",
+		);
+		try {
+			let items: SlashPopoverItem[] = [];
+			if (name === "model") {
+				const models = await controller.listModels();
+				items = models.map((model) => ({
+					id: `model:${model.provider}:${model.id}`,
+					label: `${model.provider} · ${model.name}`,
+					hint: model.id,
+					detail:
+						controller.model?.provider === model.provider &&
+						controller.model?.id === model.id
+							? "current"
+							: undefined,
+					onSelect: async () => {
+						await this.runSlashAction("Switch model", async () => {
+							await controller.setModel(model.provider, model.id);
+							this.finishSlash();
+						});
+					},
+				}));
+			} else if (name === "thinking") {
+				const levels = await controller.listThinkingLevels();
+				items = levels.map((level) => ({
+					id: `thinking:${level}`,
+					label: level,
+					hint: level === controller.thinkingLevel ? "current" : undefined,
+					detail: "thinking level",
+					onSelect: async () => {
+						await this.runSlashAction("Set thinking level", async () => {
+							await controller.setThinkingLevel(level);
+							this.finishSlash();
+						});
+					},
+				}));
+			} else if (name === "sessions") {
+				const sessions = await controller.listVaultSessions();
+				items = sessions.map((session) => ({
+					id: `session:${session.path}`,
+					label: sessionDisplayName(session),
+					hint: `${formatSessionDate(session.timestamp, session.mtimeMs)} · ${session.messageCount} msg${session.messageCount === 1 ? "" : "s"} · ${formatBytes(session.sizeBytes)}`,
+					detail: session.path === controller.sessionFile ? "current" : undefined,
+					onSelect: async () => {
+						await this.runSlashAction("Switch session", async () => {
+							await controller.switchSession(session.path);
+							this.finishSlash();
+						});
+					},
+				}));
+			} else if (name === "fork") {
+				const messages = await controller.forkMessages();
+				items = messages.map((message) => ({
+					id: `fork:${message.entryId}`,
+					label: summarizeText(message.text),
+					hint: message.entryId,
+					detail: "fork point",
+					onSelect: async () => {
+						await this.runSlashAction("Fork session", async () => {
+							const result = await controller.fork(message.entryId);
+							this.finishSlash();
+							if (result?.text) {
+								this.inputEl.value = result.text;
+								const cursor = result.text.length;
+								this.inputEl.focus();
+								this.inputEl.setSelectionRange(cursor, cursor);
+							}
+						});
+					},
+				}));
+			}
+			if (this.slashCommand !== name) return;
+			const emptyText =
+				name === "sessions"
+					? "No vault-local sessions found"
+					: name === "fork"
+						? "No forkable messages"
+						: "No matches";
+			this.slashPopover.open(items, this.getSlashInputParts().arg, emptyText);
+		} catch (err) {
+			this.finishSlash();
+			this.notifyError(err);
+		}
+	}
+
+	private requireController(): SessionController {
+		const controller = this.controller;
+		if (!controller) throw new Error("Pi is not running.");
+		return controller;
+	}
+
+	private async runSlashAction(label: string, fn: () => Promise<void>): Promise<void> {
+		try {
+			await fn();
+		} catch (err) {
+			this.notifyError(err, label);
+		}
+	}
+
+	private notifyError(err: unknown, label?: string): void {
+		const message = err instanceof Error ? err.message : String(err);
+		new Notice(`Piridot${label ? ` (${label})` : ""}: ${message}`, 8000);
+	}
+
+	private closeSlash(): void {
+		this.slashCommand = null;
+		this.slashPopover.close();
+	}
+
+	private finishSlash(): void {
+		this.closeSlash();
+		this.inputEl.value = "";
+		this.inputEl.focus();
 	}
 
 	// ------------------------------------------------------------------------
@@ -972,4 +1284,27 @@ function prettyJson(value: unknown): string {
 	} catch {
 		return String(value);
 	}
+}
+
+function summarizeText(text: string): string {
+	const singleLine = text.replace(/\s+/g, " ").trim();
+	return singleLine.length > 80 ? `${singleLine.slice(0, 80)}…` : singleLine;
+}
+
+function formatSessionDate(iso: string | undefined, mtimeMs: number): string {
+	const date = iso ? new Date(iso) : new Date(mtimeMs);
+	if (Number.isNaN(date.getTime())) return "unknown date";
+	return date.toLocaleString(undefined, {
+		year: "numeric",
+		month: "short",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+}
+
+function formatBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

@@ -3,15 +3,26 @@ import { StringDecoder } from "node:string_decoder";
 import type {
 	AgentMessage,
 	ClearQueueResult,
+	CloneResult,
+	CompactionResult,
+	ForkMessage,
+	ForkResult,
+	GetAvailableModelsResult,
+	GetAvailableThinkingLevelsResult,
+	GetCommandsResult,
+	GetForkMessagesResult,
 	GetMessagesResult,
 	ImageContent,
 	NewSessionResult,
 	PromptResult,
 	RpcClientEvent,
 	RpcCommand,
+	RpcCommandInfo,
 	RpcExtensionUIResponse,
+	RpcModel,
 	RpcResponse,
 	RpcSessionState,
+	SwitchSessionResult,
 } from "./types";
 
 export class RpcError extends Error {
@@ -73,6 +84,17 @@ export interface PiTransport {
 	getState(): Promise<RpcSessionState>;
 	getMessages(): Promise<AgentMessage[]>;
 	newSession(parentSession?: string): Promise<NewSessionResult>;
+	getAvailableModels(): Promise<RpcModel[]>;
+	setModel(provider: string, modelId: string): Promise<RpcModel>;
+	getAvailableThinkingLevels(): Promise<string[]>;
+	setThinkingLevel(level: string): Promise<void>;
+	getCommands(): Promise<RpcCommandInfo[]>;
+	switchSession(sessionPath: string): Promise<SwitchSessionResult>;
+	fork(entryId: string): Promise<ForkResult>;
+	getForkMessages(): Promise<ForkMessage[]>;
+	clone(): Promise<CloneResult>;
+	setSessionName(name: string): Promise<void>;
+	compact(customInstructions?: string): Promise<CompactionResult | undefined>;
 	respondExtensionUI(response: RpcExtensionUIResponse): Promise<void>;
 	getStderrTail(): string;
 }
@@ -370,6 +392,67 @@ export class RpcClient implements PiTransport {
 		const command: RpcCommand = { type: "new_session" };
 		if (parentSession) command.parentSession = parentSession;
 		return this.request<NewSessionResult>(command);
+	}
+
+	async getAvailableModels(): Promise<RpcModel[]> {
+		const result = await this.request<GetAvailableModelsResult>({
+			type: "get_available_models",
+		});
+		return result?.models ?? [];
+	}
+
+	setModel(provider: string, modelId: string): Promise<RpcModel> {
+		return this.request<RpcModel>({ type: "set_model", provider, modelId });
+	}
+
+	async getAvailableThinkingLevels(): Promise<string[]> {
+		const result = await this.request<GetAvailableThinkingLevelsResult>({
+			type: "get_available_thinking_levels",
+		});
+		return result?.levels ?? [];
+	}
+
+	async setThinkingLevel(level: string): Promise<void> {
+		await this.request<void>({ type: "set_thinking_level", level });
+	}
+
+	async getCommands(): Promise<RpcCommandInfo[]> {
+		const result = await this.request<GetCommandsResult>({ type: "get_commands" });
+		return result?.commands ?? [];
+	}
+
+	switchSession(sessionPath: string): Promise<SwitchSessionResult> {
+		return this.request<SwitchSessionResult>({
+			type: "switch_session",
+			sessionPath,
+		});
+	}
+
+	fork(entryId: string): Promise<ForkResult> {
+		return this.request<ForkResult>({ type: "fork", entryId });
+	}
+
+	async getForkMessages(): Promise<ForkMessage[]> {
+		const result = await this.request<GetForkMessagesResult>({
+			type: "get_fork_messages",
+		});
+		return result?.messages ?? [];
+	}
+
+	clone(): Promise<CloneResult> {
+		return this.request<CloneResult>({ type: "clone" });
+	}
+
+	async setSessionName(name: string): Promise<void> {
+		await this.request<void>({ type: "set_session_name", name });
+	}
+
+	async compact(customInstructions?: string): Promise<CompactionResult | undefined> {
+		const command: RpcCommand = { type: "compact" };
+		if (customInstructions && customInstructions.trim()) {
+			command.customInstructions = customInstructions.trim();
+		}
+		return this.request<CompactionResult | undefined>(command);
 	}
 
 	async respondExtensionUI(response: RpcExtensionUIResponse): Promise<void> {
