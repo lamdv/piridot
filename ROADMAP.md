@@ -17,6 +17,14 @@ Per-version done criteria: implement → `npm run build` → smoke tests → rel
 
 ---
 
+## v0.2.1 — Patch release (shipped)
+
+- Model/thinking strip split into two lines (model line + level-only line) to avoid truncation in narrow sidebars.
+- `/model` now refreshes the model catalog before showing the picker by restarting an idle Pi process (reloading configured/refreshed models without losing the current session); while streaming it falls back to the current list so runs aren’t interrupted.
+- Docs/version metadata synced to `0.2.1`; smoke tests extended (transport 9/9, session 13/13).
+
+---
+
 ## v0.2.0 — Session & model control + slash-command popover foundation
 
 ### Locked decisions
@@ -39,7 +47,7 @@ Per-version done criteria: implement → `npm run build` → smoke tests → rel
      - `/fork` → list `get_fork_messages` picker → `fork {entryId}`; put returned text in composer
      - `/clone` → `clone`
    - **Pi-discovered commands** from `get_commands`: prompt templates (`/name`), skills (`/skill:name`), extension commands. Selecting inserts `/name ` (send with Enter to let pi execute/expand); show source hint in the popover.
-4. **Model indicator strip beneath the header**: shows `provider · model name · thinking level` (e.g. `deepseek · DeepSeek V4.1 Flash · thinking: low`). Updates from `get_state`, after `set_model` / `set_thinking_level`, on `thinking_level_changed`, and after `switch_session`/`new_session`. Footer stays reserved for usage/cost/context in 0.5.0.
+4. **Model indicator strip beneath the header**: two lines — model (`provider · model name`, e.g. `deepseek · DeepSeek V4.1 Flash`) and thinking level (level only, e.g. `low`, no `thinking:` prefix). Updates from `get_state`, after `set_model` / `set_thinking_level`, on `thinking_level_changed`, and after `switch_session`/`new_session`. Footer stays reserved for usage/cost/context in 0.5.0.
 5. **Scope guard**: do NOT include 0.3+ features (no `@` mention autocomplete, image paste, extension UI dialogs beyond current stub, footer stats, transcript tools) unless trivially needed.
 
 ### RPC commands to add (transport `types.ts` + `rpc-client.ts`)
