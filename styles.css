@@ -1,0 +1,347 @@
+/* Piridot — styles */
+
+.piridot-view {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	padding: 0;
+	overflow: hidden;
+}
+
+/* Header */
+
+.piridot-header {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-3);
+	border-bottom: 1px solid var(--background-modifier-border);
+	flex: 0 0 auto;
+}
+
+.piridot-header-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-weight: var(--font-medium);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.piridot-status {
+	flex: 0 0 auto;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+
+.piridot-status.is-streaming {
+	color: var(--text-accent);
+}
+
+.piridot-status.is-error {
+	color: var(--text-error);
+}
+
+.piridot-header-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-1);
+	flex: 0 0 auto;
+}
+
+.piridot-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--size-4-1);
+	height: auto;
+	background: transparent;
+	box-shadow: none;
+}
+
+.piridot-action.is-stop {
+	color: var(--text-error);
+}
+
+.piridot-action:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* Error banner */
+
+.piridot-banner {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: flex-start;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-3);
+	font-size: var(--font-ui-small);
+	color: var(--text-error);
+	background-color: var(--background-modifier-error-hover);
+	border-bottom: 1px solid var(--background-modifier-border);
+	max-height: 30%;
+	overflow-y: auto;
+}
+
+.piridot-banner-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.piridot-banner-restart {
+	flex: 0 0 auto;
+	font-size: var(--font-ui-small);
+	padding: var(--size-4-1) var(--size-4-2);
+	height: auto;
+}
+
+/* Messages */
+
+.piridot-messages {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: var(--size-4-3);
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-3);
+}
+
+.piridot-entry {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	min-width: 0;
+}
+
+.piridot-system-row {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	text-align: center;
+	padding: var(--size-4-1) 0;
+}
+
+/* User */
+
+.piridot-user-bubble {
+	align-self: flex-end;
+	max-width: 90%;
+	background-color: var(--background-secondary);
+	border-radius: var(--radius-m);
+	padding: var(--size-4-2) var(--size-4-3);
+}
+
+.piridot-user-text {
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.piridot-user-image {
+	max-width: 100%;
+	border-radius: var(--radius-s);
+}
+
+/* Assistant */
+
+.piridot-markdown {
+	overflow-wrap: anywhere;
+}
+
+.piridot-markdown > :first-child {
+	margin-top: 0;
+}
+
+.piridot-markdown > :last-child {
+	margin-bottom: 0;
+}
+
+.piridot-pending {
+	color: var(--text-muted);
+}
+
+.piridot-thinking {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	border-left: 2px solid var(--background-modifier-border);
+	padding-left: var(--size-4-2);
+}
+
+.piridot-thinking-summary {
+	cursor: pointer;
+	user-select: none;
+}
+
+.piridot-thinking-body {
+	white-space: pre-wrap;
+	word-break: break-word;
+	margin-top: var(--size-4-1);
+}
+
+/* Tool cards */
+
+.piridot-tool-card {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: var(--size-4-1) var(--size-4-2);
+	font-size: var(--font-ui-small);
+}
+
+.piridot-tool-card.is-error {
+	border-color: var(--text-error);
+}
+
+.piridot-tool-card.is-running {
+	border-color: var(--text-accent);
+}
+
+.piridot-tool-summary {
+	cursor: pointer;
+	user-select: none;
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	list-style: none;
+}
+
+.piridot-tool-name {
+	font-weight: var(--font-medium);
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+}
+
+.piridot-tool-status {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.piridot-tool-status.is-running {
+	color: var(--text-accent);
+}
+
+.piridot-tool-status.is-error {
+	color: var(--text-error);
+}
+
+.piridot-tool-duration {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+}
+
+.piridot-tool-args-preview {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 100%;
+}
+
+.piridot-tool-body {
+	margin-top: var(--size-4-2);
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+}
+
+.piridot-tool-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-1);
+}
+
+.piridot-tool-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.piridot-tool-pre {
+	margin: 0;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	white-space: pre-wrap;
+	word-break: break-word;
+	background-color: var(--background-primary-alt);
+	border-radius: var(--radius-s);
+	padding: var(--size-4-2);
+	max-height: 320px;
+	overflow-y: auto;
+}
+
+.piridot-tool-pre.is-error {
+	color: var(--text-error);
+}
+
+/* Other message blocks */
+
+.piridot-tool-result,
+.piridot-bash,
+.piridot-plain {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: var(--size-4-2);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.piridot-tool-result-title,
+.piridot-plain-label {
+	font-weight: var(--font-medium);
+}
+
+.piridot-bash-output,
+.piridot-bash-command,
+.piridot-tool-result-body,
+.piridot-plain-body {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 300px;
+	overflow-y: auto;
+}
+
+.piridot-bash-exit {
+	color: var(--text-error);
+}
+
+/* Composer */
+
+.piridot-composer {
+	flex: 0 0 auto;
+	display: flex;
+	gap: var(--size-4-2);
+	align-items: flex-end;
+	padding: var(--size-4-2) var(--size-4-3);
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.piridot-input {
+	flex: 1 1 auto;
+	resize: vertical;
+	min-height: 3em;
+	max-height: 12em;
+	font-family: inherit;
+}
+
+.piridot-input:disabled {
+	opacity: 0.6;
+}
+
+.piridot-send {
+	flex: 0 0 auto;
+}
+
+.piridot-placeholder {
+	padding: var(--size-4-4);
+	color: var(--text-muted);
+}
