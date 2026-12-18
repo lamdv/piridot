@@ -348,10 +348,55 @@
 	flex: 0 0 auto;
 	position: relative;
 	display: flex;
-	gap: var(--size-4-2);
-	align-items: flex-end;
+	flex-direction: column;
+	gap: var(--size-4-1);
 	padding: var(--size-4-2) var(--size-4-3);
 	border-top: 1px solid var(--background-modifier-border);
+}
+
+.piridot-composer.is-dragover {
+	outline: 2px dashed var(--interactive-accent);
+	outline-offset: -4px;
+}
+
+.piridot-composer-row {
+	display: flex;
+	gap: var(--size-4-2);
+	align-items: flex-end;
+}
+
+.piridot-pending-images {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+}
+
+.piridot-pending-image {
+	position: relative;
+	flex: 0 0 auto;
+}
+
+.piridot-pending-image-thumb {
+	display: block;
+	width: 56px;
+	height: 56px;
+	object-fit: cover;
+	border-radius: var(--radius-s);
+	border: 1px solid var(--background-modifier-border);
+}
+
+.piridot-pending-image-remove {
+	position: absolute;
+	top: -7px;
+	right: -7px;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	font-size: 12px;
+	line-height: 1;
+	border-radius: 50%;
+	box-shadow: none;
+	cursor: pointer;
 }
 
 /* Slash command popover */
@@ -432,8 +477,13 @@
 	opacity: 0.6;
 }
 
-.piridot-send {
+.piridot-send,
+.piridot-followup {
 	flex: 0 0 auto;
+}
+
+.piridot-followup {
+	font-size: var(--font-ui-smaller);
 }
 
 .piridot-placeholder {

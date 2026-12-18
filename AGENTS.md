@@ -8,7 +8,7 @@ An Obsidian desktop plugin that chats with a Pi coding agent via `pi --mode rpc`
 
 - **Design**: `DESIGN.md` (locked decisions, protocol handling, decisions log)
 - **Roadmap**: `ROADMAP.md` (themes/versions, acceptance criteria)
-- **Current version**: `manifest.json` / `package.json` (currently `0.2.1`)
+- **Current version**: `manifest.json` / `package.json` (currently `0.3.0`)
 - **Standalone repo**: `git@github.com:lamdv/piridot.git` (preserve its `LICENSE`)
 
 ## Architecture
@@ -26,7 +26,10 @@ Key files:
 - `src/main.ts` — plugin lifecycle, view registration, settings load/save, `resumeLastSession` validation/persistence.
 - `src/settings.ts` — `piBinaryPath`, `resumeLastSession` (default false), optional `lastSessionFile`.
 - `src/session.ts` — controller state machine, event reducer, model/thinking/commands, session switch/fork/clone/rename/compact, queue/steer/abort.
-- `src/view.ts` — header, two-line model/thinking strip, message rendering, composer, slash popover wiring, attach note.
+- `src/view.ts` — header, two-line model/thinking strip, message rendering, composer, slash/mention popovers, pending image attachments, draft/history wiring, follow-up sends, attach note.
+- `src/composer-state.ts` — pure per-session drafts + sent-message history/navigation (persisted via Obsidian local storage `piridot:composer`).
+- `src/mentions.ts` — `@` mention context detection and replacement helpers.
+- `src/images.ts` — image file filtering, clipboard/drop collection, base64 `ImageContent` conversion.
 - `src/transport/types.ts` — local copy of Pi RPC types (no runtime dependency on pi package).
 - `src/transport/rpc-client.ts` — subprocess transport, strict LF-only JSONL framing (never `readline`), timeouts, shutdown escalation.
 - `src/vault-sessions.ts` — resolve session dir (honors `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`), list only direct non-symlink `.jsonl` files whose header `cwd === vaultRoot`.
@@ -43,7 +46,7 @@ Smoke harness lives outside the plugin at `/home/ldang/Documents/my-vault/sandbo
 ```bash
 cd /home/ldang/Documents/my-vault/sandbox/pi-chat-smoke
 node smoke.mjs          # transport tests (9)
-node session-smoke.mjs  # session/controller/vault-session tests (13)
+node session-smoke.mjs  # session/controller/vault-session/composer tests (18)
 ```
 
 After changing TS sources used by tests, regenerate sandbox bundles:
@@ -53,6 +56,9 @@ cd /home/ldang/Documents/my-vault/.obsidian/plugins/piridot
 ./node_modules/.bin/esbuild src/transport/rpc-client.ts --bundle --platform=node --format=esm --outfile=../../../sandbox/pi-chat-smoke/rpc-client.mjs
 ./node_modules/.bin/esbuild src/session.ts --bundle --platform=node --format=esm --outfile=../../../sandbox/pi-chat-smoke/session.mjs
 ./node_modules/.bin/esbuild src/vault-sessions.ts --bundle --platform=node --format=esm --outfile=../../../sandbox/pi-chat-smoke/vault-sessions.mjs
+./node_modules/.bin/esbuild src/composer-state.ts --bundle --platform=node --format=esm --outfile=../../../sandbox/pi-chat-smoke/composer-state.mjs
+./node_modules/.bin/esbuild src/mentions.ts --bundle --platform=node --format=esm --outfile=../../../sandbox/pi-chat-smoke/mentions.mjs
+./node_modules/.bin/esbuild src/images.ts --bundle --platform=node --format=esm --outfile=../../../sandbox/pi-chat-smoke/images.mjs
 ```
 
 When adding RPC commands, update both the plugin transport and `sandbox/pi-chat-smoke/fake-rpc-child.mjs`, then extend the smoke tests.
@@ -81,7 +87,7 @@ obsidian eval code='...'   # inspect live DOM/state
 - Model strip is two lines: `provider · model name` then level only (no `thinking:` prefix).
 - `/model` refreshes the catalog by restarting an idle Pi process with the current session file; while streaming it falls back to the current list.
 - Extension UI dialogs remain auto-cancelled stubs until Theme 3 (v0.4.0).
-- Do not implement later themes (v0.3+) unless explicitly requested; keep changes scoped to the current roadmap theme.
+- Do not implement later themes (v0.4+) unless explicitly requested; keep changes scoped to the current roadmap theme.
 - Never commit `node_modules/` or `data.json`; commit built `main.js`.
 - Do not touch `.obsidian/` config outside this plugin.
 

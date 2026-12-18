@@ -329,6 +329,206 @@ function sessionDisplayName(summary) {
 // src/view.ts
 var import_obsidian2 = require("obsidian");
 
+// src/composer-state.ts
+var MAX_HISTORY = 100;
+var ComposerState = class {
+  constructor(snapshot) {
+    this.drafts = /* @__PURE__ */ new Map();
+    this.history = [];
+    this.historyIndex = null;
+    this.historyDraft = "";
+    const rawDrafts = snapshot?.drafts;
+    if (rawDrafts && typeof rawDrafts === "object") {
+      for (const [key, value] of Object.entries(rawDrafts)) {
+        if (typeof value === "string" && value.length > 0) {
+          this.drafts.set(key, value);
+        }
+      }
+    }
+    const rawHistory = snapshot?.history;
+    if (Array.isArray(rawHistory)) {
+      for (const entry of rawHistory) {
+        if (typeof entry === "string" && entry.length > 0) {
+          this.history.push(entry);
+        }
+      }
+      if (this.history.length > MAX_HISTORY) {
+        this.history.splice(0, this.history.length - MAX_HISTORY);
+      }
+    }
+  }
+  getDraft(key) {
+    return this.drafts.get(key) ?? "";
+  }
+  setDraft(key, text) {
+    if (text.length > 0) this.drafts.set(key, text);
+    else this.drafts.delete(key);
+  }
+  clearDraft(key) {
+    this.drafts.delete(key);
+  }
+  getHistory() {
+    return this.history;
+  }
+  pushHistory(text) {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (this.history[this.history.length - 1] !== trimmed) {
+      this.history.push(trimmed);
+      if (this.history.length > MAX_HISTORY) {
+        this.history.splice(0, this.history.length - MAX_HISTORY);
+      }
+    }
+    this.resetHistoryNavigation();
+  }
+  /**
+   * Step backward through sent messages. The text currently in the composer
+   * is kept as a pending draft so stepping forward restores it. Returns
+   * undefined when there is no history or the oldest entry is already shown.
+   */
+  historyPrevious(currentText) {
+    if (this.history.length === 0) return void 0;
+    if (this.historyIndex === null) {
+      this.historyDraft = currentText;
+      this.historyIndex = this.history.length - 1;
+      return this.history[this.historyIndex];
+    }
+    if (this.historyIndex === 0) return void 0;
+    this.historyIndex--;
+    return this.history[this.historyIndex];
+  }
+  historyNext() {
+    if (this.historyIndex === null) return void 0;
+    if (this.historyIndex >= this.history.length - 1) {
+      const draft = this.historyDraft;
+      this.historyIndex = null;
+      this.historyDraft = "";
+      return draft;
+    }
+    this.historyIndex++;
+    return this.history[this.historyIndex];
+  }
+  resetHistoryNavigation() {
+    this.historyIndex = null;
+    this.historyDraft = "";
+  }
+  snapshot() {
+    return {
+      drafts: Object.fromEntries(this.drafts),
+      history: [...this.history]
+    };
+  }
+};
+
+// src/images.ts
+var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+var MIME_BY_EXTENSION = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  avif: "image/avif"
+};
+function imageMimeType(file) {
+  const type = (file.type ?? "").toLowerCase();
+  if (type.startsWith("image/")) return type;
+  const match = /\.([a-z0-9]+)$/i.exec(file.name ?? "");
+  if (!match) return void 0;
+  return MIME_BY_EXTENSION[match[1].toLowerCase()];
+}
+function isImageFile(file) {
+  return imageMimeType(file) !== void 0;
+}
+function collectImageFiles(files) {
+  const out = [];
+  if (!files) return out;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    if (file && isImageFile(file)) out.push(file);
+  }
+  return out;
+}
+function collectPastedImageFiles(data) {
+  if (!data) return [];
+  const files = collectImageFiles(data.files);
+  if (files.length > 0) return files;
+  const items = data.items;
+  if (!items) return files;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.kind === "file" && item.type.toLowerCase().startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  return files;
+}
+function dataTransferHasImages(dataTransfer) {
+  if (!dataTransfer) return false;
+  const items = dataTransfer.items;
+  if (items && items.length > 0) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file" && item.type.toLowerCase().startsWith("image/")) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return Array.from(dataTransfer.types ?? []).includes("Files");
+}
+function toImageContent(image) {
+  return { type: "image", data: image.data, mimeType: image.mimeType };
+}
+async function readImageFile(file, maxBytes = MAX_IMAGE_BYTES) {
+  const mimeType = imageMimeType(file);
+  if (!mimeType) {
+    throw new Error(`Not an image: ${file.name || "dropped file"}`);
+  }
+  if (file.size > maxBytes) {
+    throw new Error(
+      `${file.name || "Image"} is too large (${formatBytes(file.size)} > ${formatBytes(maxBytes)})`
+    );
+  }
+  const buffer = Buffer.from(await file.arrayBuffer());
+  return {
+    id: `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    type: "image",
+    data: buffer.toString("base64"),
+    mimeType,
+    name: file.name || `pasted-image.${mimeType.slice("image/".length)}`,
+    size: file.size
+  };
+}
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// src/mentions.ts
+function findMentionContext(value, caret) {
+  if (caret < 0 || caret > value.length) return null;
+  let start = caret;
+  while (start > 0 && !/\s/.test(value[start - 1])) start--;
+  const token = value.slice(start, caret);
+  if (!token.startsWith("@")) return null;
+  if (start > 0 && !/\s/.test(value[start - 1])) return null;
+  const query = token.slice(1);
+  if (query.includes("@")) return null;
+  return { start, end: caret, query };
+}
+function replaceMention(value, context, notePath) {
+  const needsSpace = context.end >= value.length || !/\s/.test(value[context.end]);
+  const insert = `@${notePath}${needsSpace ? " " : ""}`;
+  return {
+    value: value.slice(0, context.start) + insert + value.slice(context.end),
+    cursor: context.start + insert.length
+  };
+}
+
 // src/slash-popover.ts
 function fuzzyScore(query, target) {
   if (!query) return 1;
@@ -1060,10 +1260,11 @@ var SessionController = class {
     }
   }
   /**
-   * Send a prompt. While streaming the message is queued as a steering
-   * message so it is delivered after the current assistant turn.
+   * Send a prompt, optionally with image attachments. While streaming the
+   * message is queued as a steering message (default) or as a follow-up
+   * delivered after the agent finishes the current run.
    */
-  async prompt(text) {
+  async prompt(text, options = {}) {
     const client = this.client;
     if (!client || !client.isRunning) {
       throw new Error("Pi is not running.");
@@ -1071,12 +1272,13 @@ var SessionController = class {
     if (this._status === "starting") {
       throw new Error("Pi is still starting.");
     }
-    const steering = this._status === "streaming";
-    const result = await client.prompt(
-      text,
-      steering ? { streamingBehavior: "steer" } : void 0
-    );
-    if (result?.disposition === "started" && !steering) {
+    const streaming = this._status === "streaming";
+    const streamingBehavior = streaming ? options.behavior === "followUp" ? "followUp" : "steer" : void 0;
+    const result = await client.prompt(text, {
+      images: options.images,
+      streamingBehavior
+    });
+    if (result?.disposition === "started" && !streaming) {
       this.setStatus("streaming");
     }
   }
@@ -1657,6 +1859,10 @@ var VIEW_TYPE_PIRIDOT = "piridot";
 var STREAM_RENDER_INTERVAL_MS = 50;
 var BOTTOM_TOLERANCE_PX = 4;
 var TOOL_OUTPUT_MAX_CHARS = 4e3;
+var COMPOSER_STORAGE_KEY = "piridot:composer";
+var NEW_SESSION_DRAFT_KEY = "__new__";
+var MAX_MENTION_RESULTS = 50;
+var DRAFT_SAVE_DELAY_MS = 300;
 var BUILTIN_SLASH_COMMANDS = [
   { name: "model", description: "Switch model", usage: "/model [query]" },
   { name: "thinking", description: "Set thinking level", usage: "/thinking [level]" },
@@ -1668,12 +1874,18 @@ var BUILTIN_SLASH_COMMANDS = [
   { name: "clone", description: "Clone current branch", usage: "/clone" }
 ];
 var BUILTIN_NAMES = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
+var NESTED_SLASH_COMMANDS = /* @__PURE__ */ new Set(["model", "thinking", "sessions", "fork"]);
 var PiridotView = class extends import_obsidian2.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
     this.controller = null;
     this.slashCommand = null;
+    this.mentionContext = null;
+    this.composerState = null;
+    this.activeDraftKey = NEW_SESSION_DRAFT_KEY;
+    this.pendingImages = [];
+    this.draftSaveTimer = null;
     this.entryStates = /* @__PURE__ */ new Map();
     this.thinkingOpen = /* @__PURE__ */ new Map();
     this.toolOpen = /* @__PURE__ */ new Map();
@@ -1734,6 +1946,7 @@ var PiridotView = class extends import_obsidian2.ItemView {
   }
   async onClose() {
     this.closed = true;
+    this.flushDraftSave();
     for (const state of this.entryStates.values()) {
       this.disposeEntryState(state);
     }
@@ -1821,37 +2034,74 @@ var PiridotView = class extends import_obsidian2.ItemView {
       { passive: true }
     );
     const composer = root.createDiv({ cls: "piridot-composer" });
-    this.inputEl = composer.createEl("textarea", {
+    this.composerEl = composer;
+    this.pendingImagesEl = composer.createDiv({ cls: "piridot-pending-images" });
+    this.pendingImagesEl.hide();
+    const composerRow = composer.createDiv({ cls: "piridot-composer-row" });
+    this.inputEl = composerRow.createEl("textarea", {
       cls: "piridot-input",
       attr: {
-        placeholder: "Message Pi\u2026",
+        placeholder: "Message Pi\u2026 (type @ for notes, paste or drop images)",
         rows: "3",
         spellcheck: "false"
       }
     });
-    this.sendButtonEl = composer.createEl("button", {
+    this.followUpButtonEl = composerRow.createEl("button", {
+      cls: "piridot-followup",
+      text: "Follow up",
+      attr: {
+        title: "Queue as follow-up after the current run (Ctrl/Cmd+Enter)"
+      }
+    });
+    this.followUpButtonEl.hide();
+    this.sendButtonEl = composerRow.createEl("button", {
       cls: "piridot-send",
       text: "Send"
     });
     this.slashPopover = new SlashPopover(composer, () => {
       this.slashCommand = null;
     });
+    this.mentionPopover = new SlashPopover(composer, () => {
+      this.mentionContext = null;
+    });
     this.setComposerEnabled(false);
+    this.composerState = new ComposerState(this.loadStoredComposerState());
+    this.activeDraftKey = this.controller?.sessionFile ?? NEW_SESSION_DRAFT_KEY;
+    this.inputEl.value = this.composerState.getDraft(this.activeDraftKey);
     this.inputEl.addEventListener("keydown", (event) => {
       if (this.slashPopover.isOpen && this.slashPopover.handleKeyDown(event)) {
         return;
       }
+      if (this.mentionPopover.isOpen && this.mentionPopover.handleKeyDown(event)) {
+        return;
+      }
+      if (this.handleHistoryKey(event)) return;
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
-        void this.send();
+        const behavior = event.ctrlKey || event.metaKey ? "followUp" : "steer";
+        void this.send(behavior);
       }
     });
-    this.inputEl.addEventListener("input", () => this.handleComposerInput());
+    this.inputEl.addEventListener("input", () => {
+      this.composerState?.resetHistoryNavigation();
+      this.handleComposerInput();
+    });
     this.inputEl.addEventListener("focus", () => {
-      if (this.inputEl.value.startsWith("/") && !this.slashPopover.isOpen) {
+      if (!this.mentionPopover.isOpen && this.inputEl.value.startsWith("/") && !this.slashPopover.isOpen) {
         this.handleComposerInput();
       }
     });
+    this.inputEl.addEventListener("paste", (event) => {
+      if (this.inputEl.disabled) return;
+      const files = collectPastedImageFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      void this.addImageFiles(files);
+    });
+    this.inputEl.addEventListener("blur", () => {
+      this.closeMentions();
+    });
+    this.setupImageDrop(root);
     this.contentEl.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && this.controller?.isBusy) {
         event.preventDefault();
@@ -1861,6 +2111,9 @@ var PiridotView = class extends import_obsidian2.ItemView {
     });
     this.sendButtonEl.addEventListener("click", () => {
       void this.send();
+    });
+    this.followUpButtonEl.addEventListener("click", () => {
+      void this.send("followUp");
     });
   }
   createActionButton(parent, icon, label, onClick) {
@@ -1894,6 +2147,7 @@ var PiridotView = class extends import_obsidian2.ItemView {
         this.headerTitleEl.setText(change.name || "Piridot");
         if ("file" in change) {
           void this.plugin.recordSessionFile(change.file);
+          this.handleSessionFileChange(change.file);
         }
         break;
       }
@@ -1931,10 +2185,18 @@ var PiridotView = class extends import_obsidian2.ItemView {
     const streaming = status === "streaming";
     const editable = ready || streaming;
     this.setComposerEnabled(editable);
+    if (editable && this.slashPopover.isOpen) this.restoreComposerFocus();
     this.inputEl.setAttribute(
       "placeholder",
-      streaming ? "Steer Pi\u2026" : "Message Pi\u2026"
+      streaming ? "Steer Pi\u2026 (type @ for notes, paste or drop images)" : "Message Pi\u2026 (type @ for notes, paste or drop images)"
     );
+    this.sendButtonEl.setText(streaming ? "Steer" : "Send");
+    this.sendButtonEl.setAttribute(
+      "title",
+      streaming ? "Send as steering message (Ctrl/Cmd+Enter: follow-up)" : "Send"
+    );
+    this.followUpButtonEl.toggle(streaming);
+    this.followUpButtonEl.disabled = !streaming;
     this.stopButtonEl.toggle(streaming);
     this.stopButtonEl.disabled = !streaming;
     this.newChatButtonEl.disabled = !editable;
@@ -2003,6 +2265,11 @@ var PiridotView = class extends import_obsidian2.ItemView {
     };
   }
   handleComposerInput() {
+    this.handleSlashInput();
+    this.handleMentionInput();
+    this.saveDraftSoon();
+  }
+  handleSlashInput() {
     const value = this.inputEl.value;
     if (!value.startsWith("/") || value.includes("\n")) {
       if (this.slashPopover.isOpen) this.closeSlash();
@@ -2019,11 +2286,64 @@ var PiridotView = class extends import_obsidian2.ItemView {
       this.slashPopover.setQuery(arg);
       return;
     }
-    if (hasSpace && !BUILTIN_NAMES.has(token)) {
-      this.closeSlash();
-      return;
+    if (hasSpace) {
+      if (NESTED_SLASH_COMMANDS.has(token)) {
+        this.slashCommand = token;
+        void this.loadNestedPicker(token, arg);
+        return;
+      }
+      if (!BUILTIN_NAMES.has(token)) {
+        this.closeSlash();
+        return;
+      }
     }
     this.openTopLevelSlash(token);
+  }
+  // ------------------------------------------------------------------------
+  // @ note mentions
+  // ------------------------------------------------------------------------
+  handleMentionInput() {
+    const value = this.inputEl.value;
+    const caret = this.inputEl.selectionStart ?? value.length;
+    const context = findMentionContext(value, caret);
+    if (!context) {
+      this.closeMentions();
+      return;
+    }
+    const files = this.app.vault.getMarkdownFiles();
+    const ranked = rankMentionFiles(files, context.query);
+    if (ranked.length === 0) {
+      this.closeMentions();
+      return;
+    }
+    if (this.slashPopover.isOpen) this.closeSlash();
+    this.mentionContext = context;
+    this.mentionPopover.open(
+      ranked.map((file) => ({
+        id: `note:${file.path}`,
+        label: file.basename,
+        hint: file.path,
+        onSelect: () => this.insertMention(file.path)
+      })),
+      context.query,
+      "No matching notes"
+    );
+  }
+  insertMention(notePath) {
+    const context = this.mentionContext;
+    this.closeMentions();
+    if (!context) return;
+    const result = replaceMention(this.inputEl.value, context, notePath);
+    this.inputEl.value = result.value;
+    this.inputEl.focus();
+    this.inputEl.setSelectionRange(result.cursor, result.cursor);
+    this.composerState?.resetHistoryNavigation();
+    this.handleSlashInput();
+    this.saveDraftSoon();
+  }
+  closeMentions() {
+    this.mentionContext = null;
+    this.mentionPopover.close();
   }
   openTopLevelSlash(query) {
     const items = BUILTIN_SLASH_COMMANDS.map((command) => ({
@@ -2148,12 +2468,13 @@ var PiridotView = class extends import_obsidian2.ItemView {
         items = sessions.map((session) => ({
           id: `session:${session.path}`,
           label: sessionDisplayName(session),
-          hint: `${formatSessionDate(session.timestamp, session.mtimeMs)} \xB7 ${session.messageCount} msg${session.messageCount === 1 ? "" : "s"} \xB7 ${formatBytes(session.sizeBytes)}`,
+          hint: `${formatSessionDate(session.timestamp, session.mtimeMs)} \xB7 ${session.messageCount} msg${session.messageCount === 1 ? "" : "s"} \xB7 ${formatBytes2(session.sizeBytes)}`,
           detail: session.path === controller.sessionFile ? "current" : void 0,
           onSelect: async () => {
             await this.runSlashAction("Switch session", async () => {
-              await controller.switchSession(session.path);
               this.finishSlash();
+              await controller.switchSession(session.path);
+              this.inputEl.focus();
             });
           }
         }));
@@ -2169,10 +2490,10 @@ var PiridotView = class extends import_obsidian2.ItemView {
               const result = await controller.fork(message.entryId);
               this.finishSlash();
               if (result?.text) {
-                this.inputEl.value = result.text;
-                const cursor = result.text.length;
+                this.setComposerValue(result.text);
                 this.inputEl.focus();
-                this.inputEl.setSelectionRange(cursor, cursor);
+                this.composerState?.resetHistoryNavigation();
+                this.saveDraftSoon();
               }
             });
           }
@@ -2181,6 +2502,7 @@ var PiridotView = class extends import_obsidian2.ItemView {
       if (this.slashCommand !== name) return;
       const emptyText = name === "sessions" ? "No vault-local sessions found" : name === "fork" ? "No forkable messages" : "No matches";
       this.slashPopover.open(items, this.getSlashInputParts().arg, emptyText);
+      this.restoreComposerFocus();
     } catch (err) {
       this.finishSlash();
       this.notifyError(err);
@@ -2202,6 +2524,13 @@ var PiridotView = class extends import_obsidian2.ItemView {
     const message = err instanceof Error ? err.message : String(err);
     new import_obsidian2.Notice(`Piridot${label ? ` (${label})` : ""}: ${message}`, 8e3);
   }
+  restoreComposerFocus() {
+    if (this.inputEl.disabled) return;
+    const doc = this.inputEl.ownerDocument;
+    const active = doc.activeElement;
+    if (active && active !== this.inputEl && active !== doc.body) return;
+    this.inputEl.focus();
+  }
   closeSlash() {
     this.slashCommand = null;
     this.slashPopover.close();
@@ -2209,26 +2538,48 @@ var PiridotView = class extends import_obsidian2.ItemView {
   finishSlash() {
     this.closeSlash();
     this.inputEl.value = "";
+    this.composerState?.resetHistoryNavigation();
+    this.composerState?.clearDraft(this.activeDraftKey);
+    this.persistComposerState();
     this.inputEl.focus();
   }
   // ------------------------------------------------------------------------
   // actions
   // ------------------------------------------------------------------------
-  async send() {
+  async send(behavior = "steer") {
     const controller = this.controller;
     if (!controller || controller.status !== "ready" && controller.status !== "streaming") {
       return;
     }
     const text = this.inputEl.value.trim();
-    if (!text) return;
+    const images = this.pendingImages.map(toImageContent);
+    if (!text && images.length === 0) return;
     this.stickToBottom = true;
+    const draftText = this.inputEl.value;
+    const draftImages = [...this.pendingImages];
     this.inputEl.value = "";
+    this.pendingImages = [];
+    this.renderPendingImages();
+    this.closeSlash();
+    this.closeMentions();
+    this.composerState?.resetHistoryNavigation();
+    if (text) this.composerState?.pushHistory(text);
+    this.composerState?.clearDraft(this.activeDraftKey);
+    this.persistComposerState();
     try {
-      await controller.prompt(text);
+      await controller.prompt(text, { images, behavior });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       new import_obsidian2.Notice(`Piridot: ${message}`, 8e3);
-      if (!this.inputEl.value) this.inputEl.value = text;
+      if (!this.inputEl.value) {
+        this.inputEl.value = draftText;
+        if (draftText) this.composerState?.setDraft(this.activeDraftKey, draftText);
+        this.saveDraftSoon();
+      }
+      if (draftImages.length > 0 && this.pendingImages.length === 0) {
+        this.pendingImages = draftImages;
+        this.renderPendingImages();
+      }
     }
   }
   async handleInterrupt() {
@@ -2240,6 +2591,8 @@ var PiridotView = class extends import_obsidian2.ItemView {
         const queuedText = restored.join("\n");
         this.inputEl.value = this.inputEl.value ? `${this.inputEl.value}
 ${queuedText}` : queuedText;
+        this.composerState?.resetHistoryNavigation();
+        this.saveDraftSoon();
         this.inputEl.focus();
       }
     } catch (err) {
@@ -2252,7 +2605,14 @@ ${queuedText}` : queuedText;
     if (!controller) return;
     try {
       await controller.newSession();
-      this.inputEl.value = "";
+      this.setComposerValue("");
+      this.pendingImages = [];
+      this.renderPendingImages();
+      this.closeSlash();
+      this.closeMentions();
+      this.composerState?.resetHistoryNavigation();
+      this.composerState?.clearDraft(this.activeDraftKey);
+      this.persistComposerState();
       this.inputEl.focus();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -2285,6 +2645,189 @@ ${queuedText}` : queuedText;
     const cursor = start + insert.length;
     input.focus();
     input.setSelectionRange(cursor, cursor);
+    this.composerState?.resetHistoryNavigation();
+    this.saveDraftSoon();
+  }
+  // ------------------------------------------------------------------------
+  // composer state: drafts, history, images
+  // ------------------------------------------------------------------------
+  handleHistoryKey(event) {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return false;
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+    if (this.inputEl.disabled) return false;
+    const start = this.inputEl.selectionStart;
+    const end = this.inputEl.selectionEnd;
+    if (start === null || end === null || start !== end) return false;
+    const state = this.composerState;
+    if (!state) return false;
+    const value = this.inputEl.value;
+    if (event.key === "ArrowUp") {
+      if (value.slice(0, start).includes("\n")) return false;
+      const previous = state.historyPrevious(value);
+      if (previous === void 0) return false;
+      event.preventDefault();
+      this.setComposerValue(previous);
+      return true;
+    }
+    if (value.slice(end).includes("\n")) return false;
+    const next = state.historyNext();
+    if (next === void 0) return false;
+    event.preventDefault();
+    this.setComposerValue(next);
+    return true;
+  }
+  setComposerValue(text) {
+    this.inputEl.value = text;
+    const cursor = text.length;
+    try {
+      this.inputEl.setSelectionRange(cursor, cursor);
+    } catch {
+    }
+  }
+  handleSessionFileChange(file) {
+    const nextKey = file ?? NEW_SESSION_DRAFT_KEY;
+    if (nextKey === this.activeDraftKey) return;
+    const state = this.composerState;
+    if (!state) {
+      this.activeDraftKey = nextKey;
+      return;
+    }
+    const oldKey = this.activeDraftKey;
+    const current = this.inputEl.value;
+    if (oldKey === NEW_SESSION_DRAFT_KEY && nextKey !== NEW_SESSION_DRAFT_KEY) {
+      state.clearDraft(oldKey);
+      state.setDraft(nextKey, current);
+      if (!current) this.setComposerValue(state.getDraft(nextKey));
+    } else {
+      state.setDraft(oldKey, current);
+      this.pendingImages = [];
+      this.renderPendingImages();
+      this.closeSlash();
+      this.closeMentions();
+      this.setComposerValue(state.getDraft(nextKey));
+    }
+    this.activeDraftKey = nextKey;
+    this.persistComposerState();
+  }
+  saveDraftSoon() {
+    if (this.draftSaveTimer !== null) clearTimeout(this.draftSaveTimer);
+    this.draftSaveTimer = setTimeout(() => {
+      this.draftSaveTimer = null;
+      this.saveDraftNow();
+    }, DRAFT_SAVE_DELAY_MS);
+  }
+  saveDraftNow() {
+    const state = this.composerState;
+    if (!state) return;
+    state.setDraft(this.activeDraftKey, this.inputEl.value);
+    this.persistComposerState();
+  }
+  flushDraftSave() {
+    if (this.draftSaveTimer !== null) {
+      clearTimeout(this.draftSaveTimer);
+      this.draftSaveTimer = null;
+    }
+    this.saveDraftNow();
+  }
+  persistComposerState() {
+    const state = this.composerState;
+    if (!state) return;
+    try {
+      this.app.saveLocalStorage(COMPOSER_STORAGE_KEY, state.snapshot());
+    } catch (err) {
+      console.error("[piridot] failed to save composer state", err);
+    }
+  }
+  loadStoredComposerState() {
+    try {
+      const raw = this.app.loadLocalStorage(COMPOSER_STORAGE_KEY);
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const record = raw;
+      return {
+        drafts: record.drafts && typeof record.drafts === "object" ? record.drafts : {},
+        history: Array.isArray(record.history) ? record.history : []
+      };
+    } catch (err) {
+      console.error("[piridot] failed to load composer state", err);
+      return null;
+    }
+  }
+  isComposerEditable() {
+    return Boolean(this.inputEl) && !this.inputEl.disabled;
+  }
+  setupImageDrop(target) {
+    let dragDepth = 0;
+    const isImageDrag = (event) => this.isComposerEditable() && dataTransferHasImages(event.dataTransfer);
+    target.addEventListener("dragenter", (event) => {
+      if (!isImageDrag(event)) return;
+      event.preventDefault();
+      dragDepth++;
+      this.composerEl.addClass("is-dragover");
+    });
+    target.addEventListener("dragover", (event) => {
+      if (!isImageDrag(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    });
+    target.addEventListener("dragleave", () => {
+      if (dragDepth <= 0) return;
+      dragDepth--;
+      if (dragDepth === 0) this.composerEl.removeClass("is-dragover");
+    });
+    target.addEventListener("drop", (event) => {
+      dragDepth = 0;
+      this.composerEl.removeClass("is-dragover");
+      if (!this.isComposerEditable()) return;
+      const files = collectImageFiles(event.dataTransfer?.files);
+      if (files.length === 0) return;
+      event.preventDefault();
+      void this.addImageFiles(files);
+    });
+  }
+  async addImageFiles(files) {
+    const added = [];
+    for (const file of files) {
+      try {
+        added.push(await readImageFile(file));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        new import_obsidian2.Notice(`Piridot: ${message}`, 6e3);
+      }
+    }
+    if (added.length === 0) return;
+    this.pendingImages = [...this.pendingImages, ...added];
+    this.renderPendingImages();
+    this.inputEl.focus();
+  }
+  renderPendingImages() {
+    if (!this.pendingImagesEl) return;
+    this.pendingImagesEl.empty();
+    if (this.pendingImages.length === 0) {
+      this.pendingImagesEl.hide();
+      return;
+    }
+    this.pendingImagesEl.show();
+    for (const image of this.pendingImages) {
+      const chip = this.pendingImagesEl.createDiv({
+        cls: "piridot-pending-image",
+        attr: { title: image.name }
+      });
+      const thumb = chip.createEl("img", {
+        cls: "piridot-pending-image-thumb"
+      });
+      thumb.src = `data:${image.mimeType};base64,${image.data}`;
+      const remove = chip.createEl("button", {
+        cls: "piridot-pending-image-remove",
+        text: "\xD7",
+        attr: { "aria-label": `Remove ${image.name}` }
+      });
+      remove.addEventListener("click", () => {
+        this.pendingImages = this.pendingImages.filter(
+          (item) => item.id !== image.id
+        );
+        this.renderPendingImages();
+      });
+    }
   }
   // ------------------------------------------------------------------------
   // entry rendering
@@ -2312,7 +2855,8 @@ ${queuedText}` : queuedText;
         entry,
         component: null,
         timer: null,
-        version: 0
+        version: 0,
+        blocks: []
       };
       this.entryStates.set(entry.id, state);
       this.applyEntryClasses(state, entry);
@@ -2389,30 +2933,36 @@ ${queuedText}` : queuedText;
   renderEntry(entry, state) {
     this.applyEntryClasses(state, entry);
     state.el.show();
+    const message = entry.message;
+    if (message.role === "assistant") {
+      if (!state.component) {
+        const component2 = new import_obsidian2.Component();
+        this.addChild(component2);
+        state.component = component2;
+      }
+      const version = ++state.version;
+      this.renderAssistantMessage(
+        state,
+        message,
+        state.component,
+        version,
+        entry.streaming
+      );
+      return;
+    }
     if (state.component) {
       this.removeChild(state.component);
       state.component.unload();
       state.component = null;
     }
+    this.clearAssistantBlocks(state);
     state.el.empty();
     const component = new import_obsidian2.Component();
     this.addChild(component);
     state.component = component;
-    const version = ++state.version;
-    const message = entry.message;
     switch (message.role) {
       case "user": {
         this.renderUserMessage(state.el, message.content);
-        break;
-      }
-      case "assistant": {
-        this.renderAssistantMessage(
-          state,
-          message,
-          component,
-          version,
-          entry.streaming
-        );
         break;
       }
       case "toolResult": {
@@ -2473,52 +3023,157 @@ ${queuedText}` : queuedText;
       }
     }
   }
-  renderAssistantMessage(state, message, component, version, streaming) {
+  renderAssistantMessage(state, message, _component, version, streaming) {
     if (message.content.length === 0) {
-      state.el.createDiv({ cls: "piridot-pending", text: "\u2026" });
+      this.clearAssistantBlocks(state);
+      if (!state.el.querySelector(".piridot-pending")) {
+        state.el.createDiv({ cls: "piridot-pending", text: "\u2026" });
+      }
       return;
     }
+    const pending = state.el.querySelector(".piridot-pending");
+    if (pending) pending.remove();
     message.content.forEach((block, index) => {
+      const existing = state.blocks[index];
       if (block.type === "text") {
-        const md = state.el.createDiv({ cls: "piridot-markdown" });
-        if (block.text.trim()) {
-          void import_obsidian2.MarkdownRenderer.render(
-            this.app,
-            block.text,
-            md,
-            this.getSourcePath(),
-            component
-          ).then(() => {
-            if (state.version !== version) return;
-            this.followBottom();
-          }).catch((err) => {
-            console.error("[piridot] markdown render failed", err);
-          });
+        let node = existing && existing.kind === "text" ? existing : null;
+        if (!node) {
+          const el = document.createElement("div");
+          el.className = "piridot-markdown";
+          node = { kind: "text", el, text: "", component: null };
+          this.upsertAssistantNode(state, index, node);
+        }
+        if (node.text !== block.text) {
+          node.text = block.text;
+          this.renderAssistantText(node, block.text, state, version);
         }
         return;
       }
       if (block.type === "thinking") {
         const key = `${state.entry.id}:${index}`;
-        const details = state.el.createEl("details", {
-          cls: "piridot-thinking"
-        });
-        if (this.thinkingOpen.get(key)) details.open = true;
-        details.createEl("summary", {
-          cls: "piridot-thinking-summary",
-          text: streaming ? "Thinking\u2026" : "Thinking"
-        });
-        details.createDiv({
-          cls: "piridot-thinking-body",
-          text: block.thinking || "\u2026"
-        });
-        details.addEventListener("toggle", () => {
-          this.thinkingOpen.set(key, details.open);
-        });
+        let node = existing && existing.kind === "thinking" ? existing : null;
+        if (!node) {
+          const details = document.createElement("details");
+          details.className = "piridot-thinking";
+          if (this.thinkingOpen.get(key) ?? true) details.open = true;
+          const summary = details.createEl("summary", {
+            cls: "piridot-thinking-summary"
+          });
+          const label2 = streaming ? "Thinking\u2026" : "Thinking";
+          summary.textContent = label2;
+          const body = details.createDiv({
+            cls: "piridot-thinking-body"
+          });
+          details.addEventListener("toggle", () => {
+            if (!details.isConnected) return;
+            this.thinkingOpen.set(key, details.open);
+          });
+          node = {
+            kind: "thinking",
+            details,
+            summary,
+            body,
+            key,
+            text: "",
+            label: label2
+          };
+          this.upsertAssistantNode(state, index, node);
+        }
+        const label = streaming ? "Thinking\u2026" : "Thinking";
+        if (node.label !== label) {
+          node.label = label;
+          node.summary.textContent = label;
+        }
+        const thinkingText = block.thinking || "\u2026";
+        if (node.text !== thinkingText) {
+          node.text = thinkingText;
+          node.body.textContent = thinkingText;
+        }
         return;
       }
       if (block.type === "toolCall") {
-        this.renderToolCard(state.el, block);
+        const signature = this.toolCardSignature(block);
+        let node = existing && existing.kind === "toolCall" ? existing : null;
+        if (!node || node.signature !== signature) {
+          const el = document.createElement("div");
+          this.renderToolCard(el, block);
+          node = { kind: "toolCall", el, signature };
+          this.upsertAssistantNode(state, index, node);
+        }
       }
+    });
+    while (state.blocks.length > message.content.length) {
+      const node = state.blocks.pop();
+      this.assistantNodeEl(node).remove();
+      this.disposeAssistantNode(node);
+    }
+  }
+  renderAssistantText(node, text, state, version) {
+    node.el.empty();
+    if (node.component) {
+      this.removeChild(node.component);
+      node.component.unload();
+      node.component = null;
+    }
+    if (!text.trim()) return;
+    const component = new import_obsidian2.Component();
+    this.addChild(component);
+    node.component = component;
+    void import_obsidian2.MarkdownRenderer.render(
+      this.app,
+      text,
+      node.el,
+      this.getSourcePath(),
+      component
+    ).then(() => {
+      if (state.version !== version) return;
+      this.followBottom();
+    }).catch((err) => {
+      console.error("[piridot] markdown render failed", err);
+    });
+  }
+  assistantNodeEl(node) {
+    return node.kind === "thinking" ? node.details : node.el;
+  }
+  upsertAssistantNode(state, index, node) {
+    const existing = state.blocks[index];
+    if (existing) {
+      this.assistantNodeEl(existing).replaceWith(this.assistantNodeEl(node));
+      this.disposeAssistantNode(existing);
+    } else {
+      state.el.appendChild(this.assistantNodeEl(node));
+    }
+    state.blocks[index] = node;
+  }
+  disposeAssistantNode(node) {
+    if (node.kind === "text" && node.component) {
+      this.removeChild(node.component);
+      node.component.unload();
+      node.component = null;
+    }
+  }
+  clearAssistantBlocks(state) {
+    for (const node of state.blocks) {
+      this.assistantNodeEl(node).remove();
+      this.disposeAssistantNode(node);
+    }
+    state.blocks = [];
+  }
+  toolCardSignature(block) {
+    const live = this.controller?.getToolState(block.id);
+    const result = this.findToolResultMessage(block.id);
+    return JSON.stringify({
+      name: block.name,
+      arguments: block.arguments,
+      live: live ? {
+        status: live.status,
+        args: live.args,
+        resultText: live.resultText,
+        partialOutput: live.partialOutput,
+        isError: live.isError,
+        durationMs: live.durationMs
+      } : null,
+      result: result ? { isError: result.isError, content: result.content } : null
     });
   }
   renderToolCard(container, block) {
@@ -2544,7 +3199,7 @@ ${queuedText}` : queuedText;
     const details = container.createEl("details", {
       cls: `piridot-tool-card is-${status}`
     });
-    const defaultOpen = status === "running" || isError;
+    const defaultOpen = false;
     const storedOpen = this.toolOpen.get(key);
     if (storedOpen ?? defaultOpen) details.open = true;
     const summary = details.createEl("summary", { cls: "piridot-tool-summary" });
@@ -2594,6 +3249,7 @@ ${queuedText}` : queuedText;
       });
     }
     details.addEventListener("toggle", () => {
+      if (!details.isConnected) return;
       this.toolOpen.set(key, details.open);
     });
   }
@@ -2646,6 +3302,8 @@ ${queuedText}` : queuedText;
       clearTimeout(state.timer);
       state.timer = null;
     }
+    for (const node of state.blocks) this.disposeAssistantNode(node);
+    state.blocks = [];
     if (state.component) {
       this.removeChild(state.component);
       state.component.unload();
@@ -2688,6 +3346,13 @@ ${queuedText}` : queuedText;
     return this.app.workspace.getActiveFile()?.path ?? "";
   }
 };
+function rankMentionFiles(files, query) {
+  const scored = files.map((file) => ({
+    file,
+    score: query ? fuzzyScore(query, `${file.basename} ${file.path}`) : 1
+  })).filter((entry) => entry.score > 0).sort((a, b) => b.score - a.score || a.file.path.localeCompare(b.file.path));
+  return scored.slice(0, MAX_MENTION_RESULTS).map((entry) => entry.file);
+}
 function textOnly(content) {
   if (typeof content === "string") return content;
   return content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
@@ -2714,7 +3379,7 @@ function formatSessionDate(iso, mtimeMs) {
     minute: "2-digit"
   });
 }
-function formatBytes(bytes) {
+function formatBytes2(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

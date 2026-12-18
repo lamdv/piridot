@@ -11,6 +11,7 @@ import type {
 	CompactionResult,
 	ForkMessage,
 	ForkResult,
+	ImageContent,
 	RpcAssistantMessageEvent,
 	RpcClientEvent,
 	RpcCommandInfo,
@@ -52,6 +53,15 @@ export type SessionChange =
 	| { type: "tool"; tool: ToolExecutionState }
 	| { type: "notice"; message: string }
 	| { type: "queue"; steering: string[]; followUp: string[] };
+
+export interface PromptOptions {
+	images?: ImageContent[];
+	/**
+	 * While streaming: "steer" (default) delivers the message after the current
+	 * turn's tool calls, "followUp" waits until the agent finishes the run.
+	 */
+	behavior?: "steer" | "followUp";
+}
 
 export interface SessionControllerOptions {
 	cliPath: string;
@@ -203,10 +213,11 @@ export class SessionController {
 	}
 
 	/**
-	 * Send a prompt. While streaming the message is queued as a steering
-	 * message so it is delivered after the current assistant turn.
+	 * Send a prompt, optionally with image attachments. While streaming the
+	 * message is queued as a steering message (default) or as a follow-up
+	 * delivered after the agent finishes the current run.
 	 */
-	async prompt(text: string): Promise<void> {
+	async prompt(text: string, options: PromptOptions = {}): Promise<void> {
 		const client = this.client;
 		if (!client || !client.isRunning) {
 			throw new Error("Pi is not running.");
@@ -215,12 +226,17 @@ export class SessionController {
 			throw new Error("Pi is still starting.");
 		}
 
-		const steering = this._status === "streaming";
-		const result = await client.prompt(
-			text,
-			steering ? { streamingBehavior: "steer" } : undefined,
-		);
-		if (result?.disposition === "started" && !steering) {
+		const streaming = this._status === "streaming";
+		const streamingBehavior = streaming
+			? options.behavior === "followUp"
+				? "followUp"
+				: "steer"
+			: undefined;
+		const result = await client.prompt(text, {
+			images: options.images,
+			streamingBehavior,
+		});
+		if (result?.disposition === "started" && !streaming) {
 			this.setStatus("streaming");
 		}
 	}

@@ -1,6 +1,6 @@
 {
 	"name": "piridot",
-	"version": "0.2.1",
+	"version": "0.3.0",
 	"private": true,
 	"description": "Chat with a Pi coding agent (pi --mode rpc) inside Obsidian.",
 	"scripts": {

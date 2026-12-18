@@ -6,7 +6,7 @@ export interface SlashPopoverItem {
 	onSelect: () => void | Promise<void>;
 }
 
-function fuzzyScore(query: string, target: string): number {
+export function fuzzyScore(query: string, target: string): number {
 	if (!query) return 1;
 	const q = query.toLowerCase();
 	const t = target.toLowerCase();

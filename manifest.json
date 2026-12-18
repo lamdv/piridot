@@ -1,7 +1,7 @@
 {
 	"id": "piridot",
 	"name": "Piridot",
-	"version": "0.2.1",
+	"version": "0.3.0",
 	"minAppVersion": "1.4.0",
 	"description": "Chat with a Pi coding agent (pi --mode rpc) inside Obsidian.",
 	"author": "ldang",

@@ -1,6 +1,6 @@
 # Piridot v2 Roadmap
 
-Status: **v0.2.1 shipped** (chat, streaming, tool cards, steer/Stop/Esc, new chat, attach note, sticky auto-scroll, Flatpak host spawn; slash-command popover foundation, model/thinking strip, vault-local session picker, optional resume-last-session).
+Status: **v0.3.0 shipped** (chat, streaming, tool cards, steer/Stop/Esc, new chat, attach note, sticky auto-scroll, Flatpak host spawn; slash-command popover, model/thinking strip, vault-local session picker, optional resume-last-session; `@` note mentions, image paste/drop, composer history/drafts, follow-up sends).
 Policy: **one theme = one minor version**. 1.0.0 is stabilization + community-plugin readiness.
 
 | Version | Theme | Scope |
@@ -14,6 +14,27 @@ Policy: **one theme = one minor version**. 1.0.0 is stabilization + community-pl
 | 1.0.0 | — | Stabilization + community-plugin readiness |
 
 Per-version done criteria: implement → `npm run build` → smoke tests → reload in Obsidian + verify → bump version in `manifest.json`, `package.json`, `package-lock.json`, `versions.json` → commit vault → sync/push standalone repo `git@github.com:lamdv/piridot.git` (preserve its LICENSE).
+
+---
+
+## v0.3.0 — Rich input (remainder) (shipped)
+
+Theme 2 remainder:
+
+- **`@` note mentions**: mention popover for vault markdown notes (fuzzy on
+  basename + path, capped at 50 results); selection inserts `@<note path> `.
+  Closes on Esc/blur/whitespace/no matches.
+- **Image paste/drag-drop**: clipboard images and dropped image files become
+  removable pending thumbnails above the composer; sent via `prompt { images }`
+  as base64 `ImageContent` (20 MB cap per image).
+- **Composer history/draft**: Up/Down history recall (first/last line, popover
+  closed) with draft restoration; per-session drafts persisted to Obsidian local
+  storage and restored on session switch; cleared on send/slash actions.
+- **`followUp` send option**: while streaming, Enter/Send steers and the
+  Follow up button or Ctrl/Cmd+Enter queues `streamingBehavior: "followUp"`.
+- New pure modules `src/composer-state.ts`, `src/mentions.ts`, `src/images.ts`;
+  `SessionController.prompt` accepts `{ images, behavior }`.
+- Smoke tests extended (transport 9/9, session 18/18).
 
 ---
 

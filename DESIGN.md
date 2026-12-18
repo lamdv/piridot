@@ -1,6 +1,6 @@
 # Piridot — Design
 
-Status: **v0.2.1 implemented** (v1 chat plus session/model control and slash-popover foundation). Scope is v1/v0.2 unless marked deferred.
+Status: **v0.3.0 implemented** (v1 chat, session/model control, rich input). Scope is v1/v0.3 unless marked deferred.
 
 ## 1. Goal
 
@@ -47,10 +47,38 @@ Session & model control with slash-command popover foundation:
   `switch_session`, `fork`, `get_fork_messages`, `clone`, `set_session_name`,
   `compact`, and `thinking_level_changed` event handling.
 
+### v0.3.0 additions
+
+Rich input (remainder):
+
+- `@` note mentions: typing a token starting with `@` (at the start of the
+  composer or after whitespace) opens a mention popover ranked from vault
+  markdown files (fuzzy match on basename + path, capped at 50). Selecting
+  replaces the token with `@<note path>` plus a trailing space. Blur/Esc/no
+  matches close the popover.
+- Image attachments: pasting or dropping image files onto the view reads them
+  as base64 `ImageContent` (20 MB limit), shows removable thumbnails above the
+  composer, and sends them with `prompt { images }`. User messages render the
+  attached images.
+- Composer history & drafts: sent prompts are kept in a bounded history (100)
+  and recalled with Up/Down when the caret is on the first/last line and no
+  popover is open; the pending draft is restored when stepping back forward.
+  Unsent drafts are per-session (keyed by session file, `__new__` before one
+  exists) and persisted via Obsidian local storage (`piridot:composer`).
+  Switching sessions saves the current draft and restores the target session's
+  draft; sending or running a slash command clears it.
+- Follow-up sends: while streaming, Enter/Send steers; the Follow up button or
+  Ctrl/Cmd+Enter queues `streamingBehavior: "followUp"` (delivered after the
+  agent finishes the current run).
+- New modules: `src/composer-state.ts` (pure drafts/history),
+  `src/mentions.ts` (mention context + replacement), `src/images.ts` (image
+  filtering/reading). `SessionController.prompt(text, { images, behavior })`
+  forwards images and the streaming behavior.
+
 ### Deferred to later themes
 
-Image paste, `@` file mentions, rich extension UI dialogs, token/cost footer
-(`get_session_stats`), transcript tools, expanded settings/packaging.
+Rich extension UI dialogs, token/cost footer (`get_session_stats`), transcript
+tools, expanded settings/packaging.
 
 ## 3. Architecture
 
@@ -136,9 +164,9 @@ Every command gets a unique `id`, a response timeout, and surfaces
 
 ### Sending
 
-- Idle: `prompt` with no `streamingBehavior`.
-- Streaming: `prompt` with `streamingBehavior: "steer"` (falls back to
-  `follow_up` only if Pi rejects steer; v1 does not expose a separate command).
+- Idle: `prompt` with no `streamingBehavior` (images attached when present).
+- Streaming: `prompt` with `streamingBehavior: "steer"` by default, or
+  `"followUp"` when sent via the Follow up button / Ctrl+Cmd+Enter.
 - Esc: `clear_queue` → if queue non-empty, put text back in the composer, then
   `abort`. `abort` continues queued messages if any remain.
 
@@ -160,8 +188,10 @@ Every command gets a unique `id`, a response timeout, and surfaces
     `MarkdownRenderer` (wikilinks clickable), tool-call cards.
   - Tool results → attached to matching tool card.
   - Streaming caret while running.
-- **Composer**: textarea, Enter = send, Shift+Enter = newline, disabled until
-  process ready; Esc = stop + restore queue text.
+- **Composer**: textarea, Enter = send (Ctrl/Cmd+Enter = follow-up), Shift+Enter = newline, disabled until
+  process ready; Esc = stop + restore queue text; `/` slash popover, `@` note
+  mention popover, pending image thumbnails, Up/Down history recall, per-session
+  draft restore.
 - **Attach note**: inserts an explicit `@<note path>` reference into the
   message; no implicit context ever added.
 - **Errors**: startup failure (binary not found), command failures, and child
@@ -213,3 +243,4 @@ Stored in `data.json` (gitignored):
 - 2026-12-18 — Fix: Flatpak Obsidian runs pi via `flatpak-spawn --host` because the sandbox cannot see host `pi`/node and lacks host tooling.
 - 2026-12-18 — v1 implementation completed through milestone 6: tool cards, steer/Stop/Esc queue restore, error banner + Restart, new chat, view-state session resume (launch-nonce gated so fresh launches stay blank), attach-note, system notices for retries/compaction.
 - 2026-12-18 — v0.2.0: locked vault-local sessions only (session dir + header cwd + non-symlink validation), added `resumeLastSession` (default off) with validated `lastSessionFile`, slash-popover foundation with built-ins and Pi-discovered commands, header model/thinking strip, and session/model RPC controls.
+- 2026-12-18 — v0.3.0: `@` note mentions, image paste/drop attachments, per-session composer drafts + Up/Down history, and follow-up sends while streaming (`behavior: "followUp"` / Ctrl/Cmd+Enter).
