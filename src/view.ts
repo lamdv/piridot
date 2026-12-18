@@ -312,7 +312,10 @@ export class PiridotView extends ItemView {
 				spellcheck: "false",
 			},
 		});
-		this.followUpButtonEl = composerRow.createEl("button", {
+		const buttonColumn = composerRow.createDiv({
+			cls: "piridot-composer-buttons",
+		});
+		this.followUpButtonEl = buttonColumn.createEl("button", {
 			cls: "piridot-followup",
 			text: "Follow up",
 			attr: {
@@ -320,7 +323,7 @@ export class PiridotView extends ItemView {
 			},
 		});
 		this.followUpButtonEl.hide();
-		this.sendButtonEl = composerRow.createEl("button", {
+		this.sendButtonEl = buttonColumn.createEl("button", {
 			cls: "piridot-send",
 			text: "Send",
 		});
