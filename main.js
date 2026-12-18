@@ -1120,6 +1120,24 @@ var SessionController = class {
   async listModels() {
     return this.requireClient().getAvailableModels();
   }
+  /**
+   * Reload Pi's model catalog before showing the /model picker. Pi's RPC
+   * surface has no refresh command, so an idle process is restarted to pick
+   * up newly configured/refreshed models.
+   */
+  async refreshModels() {
+    const client = this.requireClient();
+    if (this._status === "streaming" || this._status === "starting") {
+      return client.getAvailableModels();
+    }
+    try {
+      const state = await client.getState();
+      if (state.sessionFile) this.updateSessionFile(state.sessionFile);
+    } catch {
+    }
+    await this.restart();
+    return this.requireClient().getAvailableModels();
+  }
   async setModel(provider, modelId) {
     const client = this.requireClient();
     const model = await client.setModel(provider, modelId);
@@ -2098,7 +2116,7 @@ var PiridotView = class extends import_obsidian2.ItemView {
     try {
       let items = [];
       if (name === "model") {
-        const models = await controller.listModels();
+        const models = await controller.refreshModels();
         items = models.map((model) => ({
           id: `model:${model.provider}:${model.id}`,
           label: `${model.provider} \xB7 ${model.name}`,

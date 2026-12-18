@@ -273,6 +273,26 @@ export class SessionController {
 		return this.requireClient().getAvailableModels();
 	}
 
+	/**
+	 * Reload Pi's model catalog before showing the /model picker. Pi's RPC
+	 * surface has no refresh command, so an idle process is restarted to pick
+	 * up newly configured/refreshed models.
+	 */
+	async refreshModels(): Promise<RpcModel[]> {
+		const client = this.requireClient();
+		if (this._status === "streaming" || this._status === "starting") {
+			return client.getAvailableModels();
+		}
+		try {
+			const state = await client.getState();
+			if (state.sessionFile) this.updateSessionFile(state.sessionFile);
+		} catch {
+			// Best-effort capture before restarting.
+		}
+		await this.restart();
+		return this.requireClient().getAvailableModels();
+	}
+
 	async setModel(provider: string, modelId: string): Promise<RpcModel> {
 		const client = this.requireClient();
 		const model = await client.setModel(provider, modelId);

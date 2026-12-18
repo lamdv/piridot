@@ -578,7 +578,7 @@ export class PiridotView extends ItemView {
 		try {
 			let items: SlashPopoverItem[] = [];
 			if (name === "model") {
-				const models = await controller.listModels();
+				const models = await controller.refreshModels();
 				items = models.map((model) => ({
 					id: `model:${model.provider}:${model.id}`,
 					label: `${model.provider} · ${model.name}`,
