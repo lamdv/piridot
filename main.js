@@ -1956,20 +1956,20 @@ var PiridotView = class extends import_obsidian2.ItemView {
   }
   refreshControlStrip() {
     const controller = this.controller;
-    if (!controller) {
-      this.modelStripEl.setText("");
-      return;
-    }
-    const parts = [];
+    this.modelStripEl.empty();
+    if (!controller) return;
+    const modelLine = this.modelStripEl.createDiv({ cls: "piridot-model-line" });
     if (controller.model) {
-      parts.push(`${controller.model.provider} \xB7 ${controller.model.name}`);
+      modelLine.setText(`${controller.model.provider} \xB7 ${controller.model.name}`);
     } else if (controller.status !== "starting") {
-      parts.push("No model");
+      modelLine.setText("No model");
     }
     if (controller.thinkingLevel) {
-      parts.push(`thinking: ${controller.thinkingLevel}`);
+      this.modelStripEl.createDiv({
+        cls: "piridot-thinking-line",
+        text: controller.thinkingLevel
+      });
     }
-    this.modelStripEl.setText(parts.join(" \xB7 "));
   }
   // ------------------------------------------------------------------------
   // slash popover
