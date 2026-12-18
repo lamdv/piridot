@@ -1,6 +1,6 @@
 # Piridot — Design
 
-Status: **v0.2.0 implemented** (v1 chat plus session/model control and slash-popover foundation). Scope is v1/v0.2 unless marked deferred.
+Status: **v0.2.1 implemented** (v1 chat plus session/model control and slash-popover foundation). Scope is v1/v0.2 unless marked deferred.
 
 ## 1. Goal
 

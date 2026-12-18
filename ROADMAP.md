@@ -1,6 +1,6 @@
 # Piridot v2 Roadmap
 
-Status: **v0.2.0 shipped** (chat, streaming, tool cards, steer/Stop/Esc, new chat, attach note, sticky auto-scroll, Flatpak host spawn; slash-command popover foundation, model/thinking strip, vault-local session picker, optional resume-last-session).
+Status: **v0.2.1 shipped** (chat, streaming, tool cards, steer/Stop/Esc, new chat, attach note, sticky auto-scroll, Flatpak host spawn; slash-command popover foundation, model/thinking strip, vault-local session picker, optional resume-last-session).
 Policy: **one theme = one minor version**. 1.0.0 is stabilization + community-plugin readiness.
 
 | Version | Theme | Scope |
